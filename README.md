@@ -10,7 +10,14 @@ npm test -- --run
 npm run build
 ```
 
-The production bundle is emitted to `dist/`. The service worker caches the app shell for offline reopening; care data is stored locally in IndexedDB when available and falls back to an in-memory repository when IndexedDB is unavailable.
+For shared LAN data, start the dependency-free Node data server in a second terminal before starting Vite:
+
+```sh
+npm run dev:data
+npm run dev
+```
+
+The data server listens on `127.0.0.1:8787` and stores the validated snapshot atomically in `data/baby-care.json`. Vite proxies `/api` to it, so devices opening the Vite host over the LAN share the same state. If the server is unavailable, the app falls back to IndexedDB (or memory when IndexedDB is unavailable). The production bundle is emitted to `dist/`; the service worker caches the app shell for offline reopening.
 
 Reminders are best-effort window timers while the app is open and visible. They are not guaranteed background notifications: timers may be delayed or stopped when the tab is backgrounded, the app is suspended, or the browser is closed, and notification permission or browser support may be unavailable.
 
