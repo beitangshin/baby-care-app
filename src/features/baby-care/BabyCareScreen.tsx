@@ -258,10 +258,10 @@ export function BabyCareScreen({ service }: { service: BabyCareService }) {
                     const dayEvents = eventsByDate.get(date) ?? [];
                     const isToday = date === currentToday;
                     const isSelected = date === selectedDate;
-                    return <div role="gridcell" aria-selected={isSelected} key={date}>
-                      <button
+                    return <button
                         className={`calendar-day ${inMonth ? "" : "is-outside"} ${isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}`}
                         type="button"
+                        role="gridcell"
                         aria-selected={isSelected}
                         data-date={date}
                         aria-current={isToday ? "date" : undefined}
@@ -283,8 +283,7 @@ export function BabyCareScreen({ service }: { service: BabyCareService }) {
                           {dayEvents.length > MAX_EVENT_TAGS && <span className="calendar-event-more">+{dayEvents.length - MAX_EVENT_TAGS} 项</span>}
                         </span>
                         <span className="calendar-event-count">{dayEvents.length > 0 ? `${dayEvents.length}项` : ""}</span>
-                      </button>
-                    </div>;
+                     </button>;
                   })}
                 </div>
               ))}
