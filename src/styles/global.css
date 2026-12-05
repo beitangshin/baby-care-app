@@ -114,6 +114,23 @@ h4 {
   padding: max(1.25rem, env(safe-area-inset-top)) 0 max(2rem, env(safe-area-inset-bottom));
 }
 
+.app-sync-status {
+  position: fixed;
+  z-index: 20;
+  top: max(0.75rem, env(safe-area-inset-top));
+  left: 50%;
+  max-width: calc(100% - 1.5rem);
+  padding: 0.55rem 0.8rem;
+  border: 1px solid rgb(245 180 91 / 55%);
+  border-radius: 999px;
+  background: rgb(45 29 74 / 95%);
+  color: #ffe6b3;
+  font-size: 0.78rem;
+  font-weight: 650;
+  text-align: center;
+  transform: translateX(-50%);
+}
+
 .app-header,
 .section-heading,
 .item-card-heading,

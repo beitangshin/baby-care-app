@@ -18,6 +18,18 @@ async function readState() {
 }
 
 // Keep the wire format aligned with migrateBabyCareSnapshot in src/domain/baby-care/storage.ts.
+const categories = new Set(["feeding", "sleep", "diaper", "medicine", "note"]);
+
+function validTimeZone(value) {
+  if (typeof value !== "string") return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function migrateBabyCareSnapshot(value) {
   if (value === null) return null;
   if (!value || typeof value !== "object" || value.schemaVersion !== 1 ||
@@ -25,17 +37,17 @@ function migrateBabyCareSnapshot(value) {
       !Array.isArray(value.babies) || !Array.isArray(value.events) ||
       !Array.isArray(value.notes) || !Array.isArray(value.reminders) ||
       !value.settings || typeof value.settings !== "object" ||
-      typeof value.settings.timeZone !== "string" ||
+      !validTimeZone(value.settings.timeZone) ||
       ![0, 1].includes(value.settings.weekStartsOn) ||
       typeof value.settings.remindersEnabled !== "boolean" ||
       !Number.isFinite(value.settings.updatedAt)) return null;
   if (!value.babies.every((item) => item && typeof item.id === "string" && typeof item.displayName === "string" &&
       typeof item.birthDate === "string" && (item.birthTime === null || typeof item.birthTime === "string") &&
-      typeof item.timeZone === "string" && (item.archivedAt === null || Number.isFinite(item.archivedAt)) &&
+      validTimeZone(item.timeZone) && (item.archivedAt === null || Number.isFinite(item.archivedAt)) &&
       Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt))) return null;
   if (!value.events.every((item) => item && typeof item.id === "string" && typeof item.babyId === "string" &&
-      typeof item.category === "string" && Number.isFinite(item.startsAt) && typeof item.localDate === "string" &&
-      typeof item.localTime === "string" && typeof item.timeZone === "string" &&
+      categories.has(item.category) && Number.isFinite(item.startsAt) && typeof item.localDate === "string" &&
+      typeof item.localTime === "string" && validTimeZone(item.timeZone) &&
       (item.durationMinutes === null || Number.isFinite(item.durationMinutes)) &&
       (item.note === null || typeof item.note === "string") && typeof item.completed === "boolean" &&
       (item.recurrence === null || typeof item.recurrence === "object") &&
@@ -59,20 +71,36 @@ function sendJson(response, status, body) {
 }
 
 const server = createServer(async (request, response) => {
-  if (request.url !== "/api/state") return sendJson(response, 404, { error: "Not found" });
+  if (request.url !== "/api/baby-care") return sendJson(response, 404, { error: "Not found" });
   if (request.method === "GET") {
-    try { return sendJson(response, 200, await readState()); }
+    try {
+      await writeQueue;
+      return sendJson(response, 200, await readState());
+    }
     catch { return sendJson(response, 500, { error: "Unable to read state" }); }
+  }
+  if (request.method === "DELETE") {
+    writeQueue = writeQueue.catch(() => undefined).then(async () => {
+      await mkdir(dirname(statePath), { recursive: true });
+      const temporaryPath = `${statePath}.${process.pid}.tmp`;
+      await writeFile(temporaryPath, "null\n", "utf8");
+      await rename(temporaryPath, statePath);
+    });
+    await writeQueue;
+    return sendJson(response, 200, null);
   }
   if (request.method !== "PUT") return sendJson(response, 405, { error: "Method not allowed" });
   try {
     const chunks = [];
+    let size = 0;
     for await (const chunk of request) {
+      size += chunk.length;
+      if (size > 10 * 1024 * 1024) return sendJson(response, 413, { error: "Payload too large" });
       chunks.push(chunk);
-      if (Buffer.concat(chunks).length > 10 * 1024 * 1024) return sendJson(response, 413, { error: "Payload too large" });
     }
-    const candidate = migrateBabyCareSnapshot(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    if (candidate === null && Buffer.concat(chunks).toString("utf8").trim() !== "null") return sendJson(response, 400, { error: "Invalid state" });
+    const text = Buffer.concat(chunks).toString("utf8");
+    const candidate = migrateBabyCareSnapshot(JSON.parse(text));
+    if (candidate === null && text.trim() !== "null") return sendJson(response, 400, { error: "Invalid state" });
     writeQueue = writeQueue.catch(() => undefined).then(async () => {
       await mkdir(dirname(statePath), { recursive: true });
       const temporaryPath = `${statePath}.${process.pid}.tmp`;
@@ -84,4 +112,6 @@ const server = createServer(async (request, response) => {
   } catch { return sendJson(response, 400, { error: "Invalid JSON" }); }
 });
 
-server.listen(port, "127.0.0.1", () => console.log(`Baby-care data server listening on http://127.0.0.1:${port}`));
+// Bind locally: Vite proxies /api to this process, while Vite itself is the LAN entrypoint.
+const host = process.env.BABY_CARE_DATA_HOST ?? "127.0.0.1";
+server.listen(port, host, () => console.log(`Baby-care data server listening on http://${host}:${port}`));

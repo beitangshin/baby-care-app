@@ -10,14 +10,19 @@ npm test -- --run
 npm run build
 ```
 
-For shared LAN data, start the dependency-free Node data server in a second terminal before starting Vite:
+For shared LAN data, `npm run dev` starts both the dependency-free Node data server and Vite:
 
 ```sh
-npm run dev:data
 npm run dev
 ```
 
-The data server listens on `127.0.0.1:8787` and stores the validated snapshot atomically in `data/baby-care.json`. Vite proxies `/api` to it, so devices opening the Vite host over the LAN share the same state. If the server is unavailable, the app falls back to IndexedDB (or memory when IndexedDB is unavailable). The production bundle is emitted to `dist/`; the service worker caches the app shell for offline reopening.
+The data server listens on `0.0.0.0:8787` by default (override with `BABY_CARE_DATA_HOST`) and stores the validated snapshot atomically in the ignored file `data/baby-care.json`. Vite proxies same-origin `/api/baby-care` to it, so devices opening `http://<电脑局域网IP>:5173/` over the same LAN share the same state. If the API is unavailable, the app visibly falls back to IndexedDB (or memory when IndexedDB is unavailable). The production bundle is emitted to `dist/`; the service worker caches the app shell for offline reopening.
+
+On Windows, allow LAN access to the Vite port from an **Administrator PowerShell** (the application must not change firewall policy itself):
+
+```powershell
+New-NetFirewallRule -DisplayName "Baby Care Vite 5173 LAN" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5173 -RemoteAddress 192.168.10.0/24 -Profile Any
+```
 
 Reminders are best-effort window timers while the app is open and visible. They are not guaranteed background notifications: timers may be delayed or stopped when the tab is backgrounded, the app is suspended, or the browser is closed, and notification permission or browser support may be unavailable.
 

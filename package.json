@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "node scripts/dev.mjs",
     "dev:data": "node scripts/baby-care-data-server.mjs",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run"
