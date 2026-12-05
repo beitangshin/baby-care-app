@@ -1780,8 +1780,18 @@ summary:focus-visible {
 }
 
 .calendar-weekdays,
-.calendar-days,
-.calendar-grid__weekdays,
+.calendar-grid__weekdays {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  min-width: 0;
+}
+
+.calendar-days {
+  display: contents;
+}
+
+.calendar-week,
 .calendar-grid__days {
   display: grid;
   grid-column: 1 / -1;
@@ -1808,12 +1818,13 @@ summary:focus-visible {
   text-align: center;
 }
 
-.calendar-days,
+.calendar-week,
 .calendar-grid__days {
   gap: 1px;
   background: rgb(157 149 228 / 20%);
 }
 
+.calendar-week > [role="gridcell"],
 .calendar-days > [role="gridcell"] {
   min-width: 0;
 }
