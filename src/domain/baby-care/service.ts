@@ -1,0 +1,218 @@
+import { assertBabyProfile, assertCareEvent, assertRecurrence } from "./validation";
+import { epochToLocal, localDateTimeToEpoch } from "./time";
+import { buildReport } from "./reports";
+import { migrateBabyCareSnapshot } from "./storage";
+import type {
+  AlarmHooks, BabyCareReport, BabyCareRepository, BabyCareSettings, BabyCareSnapshot,
+  BabyProfile, BabyProfileUpdate, CareEvent, CareEventUpdate, CareNote, CareNoteUpdate,
+  NewBabyProfile, NewCareEvent, NewCareNote, NewReminder, Reminder, OutboxEntry,
+  BabyCareServiceOptions,
+} from "./types";
+import { BABY_CARE_SCHEMA_VERSION } from "./types";
+
+export type BabyCareListener = (snapshot: BabyCareSnapshot) => void;
+
+const defaultZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const clone = <T>(value: T): T => structuredClone(value);
+
+export class BabyCareService {
+  private snapshot: BabyCareSnapshot;
+  private readonly repository: BabyCareRepository;
+  private readonly idFactory: () => string;
+  private readonly clock: () => number;
+  private readonly alarmHooks?: AlarmHooks;
+  private readonly listeners = new Set<BabyCareListener>();
+  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly readyPromise: Promise<void>;
+
+  constructor(repository: BabyCareRepository, options: BabyCareServiceOptions = {}) {
+    this.repository = repository;
+    this.idFactory = options.idFactory ?? (() => crypto.randomUUID());
+    this.clock = options.clock ?? (() => Date.now());
+    this.alarmHooks = options.alarmHooks;
+    this.snapshot = this.emptySnapshot();
+    this.readyPromise = this.load();
+  }
+
+  private emptySnapshot(): BabyCareSnapshot {
+    const now = this.clock();
+    return {
+      schemaVersion: BABY_CARE_SCHEMA_VERSION, revision: 0, generation: 0,
+      babies: [], events: [], notes: [], reminders: [],
+      settings: { timeZone: defaultZone(), weekStartsOn: 1, remindersEnabled: true, updatedAt: now },
+    };
+  }
+
+  private async load(): Promise<void> {
+    const loaded = migrateBabyCareSnapshot(await this.repository.load());
+    if (loaded) this.snapshot = clone(loaded);
+  }
+
+  async ready(): Promise<void> { await this.readyPromise; }
+  getSnapshot(): BabyCareSnapshot { return clone(this.snapshot); }
+  subscribe(listener: BabyCareListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(operation, operation);
+    this.writeQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async commit(next: BabyCareSnapshot, entity: OutboxEntry["entity"], entityId: string, operation: OutboxEntry["operation"], payload: unknown): Promise<void> {
+    next.revision = this.snapshot.revision + 1;
+    const entry: OutboxEntry = {
+      id: this.idFactory(), entity, entityId, operation, payload: clone(payload),
+      revision: next.revision, createdAt: this.clock(), attempts: 0, acknowledgedAt: null,
+    };
+    await this.repository.save(next, [entry]);
+    this.snapshot = clone(next);
+    for (const listener of this.listeners) listener(this.getSnapshot());
+  }
+
+  private async mutate<T>(builder: (next: BabyCareSnapshot, now: number) => { value: T; entity: OutboxEntry["entity"]; entityId: string; operation?: OutboxEntry["operation"]; payload: unknown }): Promise<T> {
+    return this.enqueue(async () => {
+      await this.readyPromise;
+      const next = clone(this.snapshot);
+      const built = builder(next, this.clock());
+      await this.commit(next, built.entity, built.entityId, built.operation ?? "upsert", built.payload);
+      return built.value;
+    });
+  }
+
+  listBabies(includeArchived = false): BabyProfile[] {
+    return this.snapshot.babies.filter((baby) => includeArchived || baby.archivedAt === null).map(clone);
+  }
+  getBaby(id: string): BabyProfile | undefined { const baby = this.snapshot.babies.find((item) => item.id === id); return baby && clone(baby); }
+  async addBaby(input: NewBabyProfile): Promise<BabyProfile> {
+    assertBabyProfile(input);
+    return this.mutate((next, now) => {
+      const baby: BabyProfile = { id: this.idFactory(), ...input, displayName: input.displayName.trim(), archivedAt: null, createdAt: now, updatedAt: now };
+      next.babies.push(baby); return { value: clone(baby), entity: "baby", entityId: baby.id, payload: baby };
+    });
+  }
+  createBaby(input: NewBabyProfile): Promise<BabyProfile> { return this.addBaby(input); }
+  async updateBaby(id: string, update: BabyProfileUpdate): Promise<BabyProfile> {
+    return this.mutate((next, now) => {
+      const baby = next.babies.find((item) => item.id === id); if (!baby) throw new Error("宝宝不存在");
+      const candidate = { displayName: baby.displayName, birthDate: baby.birthDate, birthTime: baby.birthTime, timeZone: baby.timeZone, ...update };
+      assertBabyProfile(candidate);
+      Object.assign(baby, candidate, { displayName: candidate.displayName.trim(), updatedAt: now });
+      return { value: clone(baby), entity: "baby", entityId: id, payload: baby };
+    });
+  }
+  async archiveBaby(id: string): Promise<void> {
+    await this.mutate((next, now) => {
+      const baby = next.babies.find((item) => item.id === id); if (!baby) throw new Error("宝宝不存在");
+      baby.archivedAt = now; baby.updatedAt = now;
+      return { value: undefined, entity: "baby", entityId: id, operation: "delete", payload: baby };
+    });
+  }
+  deleteBaby(id: string): Promise<void> { return this.archiveBaby(id); }
+
+  listEvents(babyId?: string, includeDeleted = false): CareEvent[] {
+    return this.snapshot.events.filter((event) => (!babyId || event.babyId === babyId) && (includeDeleted || event.deletedAt === null)).map(clone);
+  }
+  getEvent(id: string): CareEvent | undefined { const event = this.snapshot.events.find((item) => item.id === id); return event && clone(event); }
+  async addEvent(input: NewCareEvent): Promise<CareEvent> {
+    assertCareEvent(input);
+    return this.mutate((next, now) => {
+      if (!next.babies.some((baby) => baby.id === input.babyId && baby.archivedAt === null)) throw new Error("宝宝不存在");
+      const timeZone = input.timeZone ?? next.settings.timeZone;
+      const localDate = input.localDate ?? epochToLocal(input.startsAt ?? now, timeZone).date;
+      const localTime = input.localTime ?? epochToLocal(input.startsAt ?? now, timeZone).time;
+      const startsAt = input.startsAt ?? localDateTimeToEpoch(localDate, localTime, timeZone);
+      const event: CareEvent = {
+        id: this.idFactory(), babyId: input.babyId, category: input.category, startsAt, localDate, localTime, timeZone,
+        durationMinutes: input.durationMinutes ?? null, note: input.note?.trim() || null, completed: input.completed ?? false,
+        recurrence: input.recurrence ?? null, occurrenceId: null, createdAt: now, updatedAt: now, deletedAt: null,
+      };
+      assertRecurrence(event.recurrence); next.events.push(event);
+      return { value: clone(event), entity: "event", entityId: event.id, payload: event };
+    });
+  }
+  createEvent(input: NewCareEvent): Promise<CareEvent> { return this.addEvent(input); }
+  async updateEvent(id: string, update: CareEventUpdate): Promise<CareEvent> {
+    return this.mutate((next, now) => {
+      const event = next.events.find((item) => item.id === id); if (!event || event.deletedAt !== null) throw new Error("事件不存在");
+      const candidate = { ...event, ...update };
+      assertCareEvent(candidate);
+      if (update.localDate || update.localTime || update.timeZone) {
+        const zone = candidate.timeZone;
+        candidate.startsAt = localDateTimeToEpoch(candidate.localDate, candidate.localTime, zone);
+      }
+      Object.assign(event, candidate, { updatedAt: now });
+      return { value: clone(event), entity: "event", entityId: id, payload: event };
+    });
+  }
+  async deleteEvent(id: string): Promise<void> {
+    await this.mutate((next, now) => {
+      const event = next.events.find((item) => item.id === id); if (!event || event.deletedAt !== null) throw new Error("事件不存在");
+      event.deletedAt = now; event.updatedAt = now;
+      return { value: undefined, entity: "event", entityId: id, operation: "delete", payload: event };
+    });
+  }
+
+  listNotes(babyId?: string): CareNote[] { return this.snapshot.notes.filter((note) => (!babyId || note.babyId === babyId) && note.deletedAt === null).map(clone); }
+  async addNote(input: NewCareNote): Promise<CareNote> {
+    if (!input.body.trim()) throw new Error("备注不能为空");
+    return this.mutate((next, now) => {
+      if (!next.babies.some((baby) => baby.id === input.babyId && baby.archivedAt === null)) throw new Error("宝宝不存在");
+      const note: CareNote = { id: this.idFactory(), babyId: input.babyId, body: input.body.trim(), createdAt: now, updatedAt: now, deletedAt: null };
+      next.notes.push(note); return { value: clone(note), entity: "note", entityId: note.id, payload: note };
+    });
+  }
+  async updateNote(id: string, update: CareNoteUpdate): Promise<CareNote> {
+    return this.mutate((next, now) => {
+      const note = next.notes.find((item) => item.id === id && item.deletedAt === null); if (!note) throw new Error("备注不存在");
+      const body = update.body?.trim() ?? note.body; if (!body) throw new Error("备注不能为空");
+      note.body = body; note.updatedAt = now; return { value: clone(note), entity: "note", entityId: id, payload: note };
+    });
+  }
+  async deleteNote(id: string): Promise<void> {
+    await this.mutate((next, now) => {
+      const note = next.notes.find((item) => item.id === id && item.deletedAt === null); if (!note) throw new Error("备注不存在");
+      note.deletedAt = now; note.updatedAt = now; return { value: undefined, entity: "note", entityId: id, operation: "delete", payload: note };
+    });
+  }
+
+  async addReminder(input: NewReminder): Promise<Reminder> {
+    const reminder = await this.mutate((next, now) => {
+      if (!next.events.some((event) => event.id === input.eventId && event.deletedAt === null)) throw new Error("事件不存在");
+      const created: Reminder = { id: this.idFactory(), eventId: input.eventId, triggerAt: input.triggerAt, enabled: input.enabled ?? true, deliveredAt: null, createdAt: now, updatedAt: now };
+      next.reminders.push(created);
+      return { value: clone(created), entity: "reminder", entityId: created.id, payload: created };
+    });
+    if (this.alarmHooks && reminder.enabled) {
+      await this.alarmHooks.schedule({ reminderId: reminder.id, eventId: reminder.eventId, triggerAt: reminder.triggerAt, title: "宝宝提醒", body: "护理事项提醒" });
+    }
+    return reminder;
+  }
+  listReminders(eventId?: string): Reminder[] { return this.snapshot.reminders.filter((item) => !eventId || item.eventId === eventId).map(clone); }
+  async cancelReminder(id: string): Promise<void> {
+    await this.mutate((next, now) => {
+      const reminder = next.reminders.find((item) => item.id === id); if (!reminder) throw new Error("提醒不存在");
+      reminder.enabled = false; reminder.updatedAt = now;
+      if (this.alarmHooks) void this.alarmHooks.cancel(id);
+      return { value: undefined, entity: "reminder", entityId: id, payload: reminder };
+    });
+  }
+
+  getSettings(): BabyCareSettings { return clone(this.snapshot.settings); }
+  async updateSettings(update: Partial<BabyCareSettings>): Promise<BabyCareSettings> {
+    return this.mutate((next, now) => {
+      if (update.timeZone) {
+        const candidate = { ...next.settings, ...update };
+        new Intl.DateTimeFormat("en-US", { timeZone: candidate.timeZone }).format();
+      }
+      Object.assign(next.settings, update, { updatedAt: now });
+      return { value: clone(next.settings), entity: "settings", entityId: "settings", payload: next.settings };
+    });
+  }
+  report(babyId: string, from: number, to: number): BabyCareReport { return buildReport(babyId, this.snapshot.events, from, to); }
+  async listOutbox(): Promise<OutboxEntry[]> { return this.repository.listOutbox ? this.repository.listOutbox() : []; }
+  async acknowledgeOutbox(ids: string[]): Promise<void> { if (this.repository.acknowledgeOutbox) await this.repository.acknowledgeOutbox(ids); }
+  async clear(): Promise<void> { await this.enqueue(async () => { await this.readyPromise; await this.repository.clear(); this.snapshot = this.emptySnapshot(); for (const listener of this.listeners) listener(this.getSnapshot()); }); }
+}

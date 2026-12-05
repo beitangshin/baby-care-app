@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-labelledby="title">
+  <title>宝宝护理日历</title>
+  <rect width="192" height="192" rx="40" fill="#1e7152"/>
+  <circle cx="96" cy="104" r="52" fill="#fffefa"/>
+  <path d="M58 91c0-25 17-44 38-44s38 19 38 44v25c0 25-17 44-38 44s-38-19-38-44z" fill="#f3c9a9"/>
+  <path d="M53 91c4-30 20-50 43-50s39 20 43 50c-11-8-25-12-43-12S64 83 53 91z" fill="#6a4432"/>
+  <circle cx="79" cy="106" r="5" fill="#1e2e29"/>
+  <circle cx="113" cy="106" r="5" fill="#1e2e29"/>
+  <path d="M88 128c5 5 11 5 16 0" fill="none" stroke="#a26016" stroke-linecap="round" stroke-width="4"/>
+  <circle cx="48" cy="52" r="16" fill="#f0b45d"/>
+  <path d="M48 44v16M40 52h16" stroke="#fffefa" stroke-linecap="round" stroke-width="4"/>
+</svg>

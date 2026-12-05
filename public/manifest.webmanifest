@@ -1,0 +1,19 @@
+{
+  "name": "宝宝护理日历",
+  "short_name": "护理日历",
+  "description": "离线记录宝宝喂养、睡眠、换尿布和用药",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f5ef",
+  "theme_color": "#1e7152",
+  "icons": [
+    {
+      "src": "./icons/baby-care.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
