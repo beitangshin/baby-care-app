@@ -17,6 +17,9 @@ const clone = <T>(value: T): T => structuredClone(value);
 
 export class BabyCareService {
   private snapshot: BabyCareSnapshot;
+  // Stable public view handed out by getSnapshot(). React's useSyncExternalStore
+  // requires the same object identity until an actual write invalidates it.
+  private cachedSnapshot: BabyCareSnapshot;
   private readonly repository: BabyCareRepository;
   private readonly idFactory: () => string;
   private readonly clock: () => number;
@@ -31,7 +34,15 @@ export class BabyCareService {
     this.clock = options.clock ?? (() => Date.now());
     this.alarmHooks = options.alarmHooks;
     this.snapshot = this.emptySnapshot();
+    this.cachedSnapshot = clone(this.snapshot);
     this.readyPromise = this.load();
+  }
+
+  // Every internal snapshot assignment goes through here so the cached public
+  // view is rebuilt in lockstep and never aliases `this.snapshot`.
+  private setSnapshot(next: BabyCareSnapshot): void {
+    this.snapshot = clone(next);
+    this.cachedSnapshot = clone(next);
   }
 
   private emptySnapshot(): BabyCareSnapshot {
@@ -45,11 +56,11 @@ export class BabyCareService {
 
   private async load(): Promise<void> {
     const loaded = migrateBabyCareSnapshot(await this.repository.load());
-    if (loaded) this.snapshot = clone(loaded);
+    if (loaded) this.setSnapshot(loaded);
   }
 
   async ready(): Promise<void> { await this.readyPromise; }
-  getSnapshot(): BabyCareSnapshot { return clone(this.snapshot); }
+  getSnapshot(): BabyCareSnapshot { return this.cachedSnapshot; }
   subscribe(listener: BabyCareListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -68,7 +79,7 @@ export class BabyCareService {
       revision: next.revision, createdAt: this.clock(), attempts: 0, acknowledgedAt: null,
     };
     await this.repository.save(next, [entry]);
-    this.snapshot = clone(next);
+    this.setSnapshot(next);
     for (const listener of this.listeners) listener(this.getSnapshot());
   }
 
@@ -214,5 +225,5 @@ export class BabyCareService {
   report(babyId: string, from: number, to: number): BabyCareReport { return buildReport(babyId, this.snapshot.events, from, to); }
   async listOutbox(): Promise<OutboxEntry[]> { return this.repository.listOutbox ? this.repository.listOutbox() : []; }
   async acknowledgeOutbox(ids: string[]): Promise<void> { if (this.repository.acknowledgeOutbox) await this.repository.acknowledgeOutbox(ids); }
-  async clear(): Promise<void> { await this.enqueue(async () => { await this.readyPromise; await this.repository.clear(); this.snapshot = this.emptySnapshot(); for (const listener of this.listeners) listener(this.getSnapshot()); }); }
+  async clear(): Promise<void> { await this.enqueue(async () => { await this.readyPromise; await this.repository.clear(); this.setSnapshot(this.emptySnapshot()); for (const listener of this.listeners) listener(this.getSnapshot()); }); }
 }
