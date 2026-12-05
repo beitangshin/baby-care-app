@@ -4,22 +4,29 @@ import { buildReport } from "./reports";
 import { migrateBabyCareSnapshot } from "./storage";
 import type {
   AlarmHooks, BabyCareReport, BabyCareRepository, BabyCareSettings, BabyCareSnapshot,
-  BabyProfile, BabyProfileUpdate, CareEvent, CareEventUpdate, CareNote, CareNoteUpdate,
-  NewBabyProfile, NewCareEvent, NewCareNote, NewReminder, Reminder, OutboxEntry,
+  BabyProfile, BabyProfileUpdate, BabyCareSnapshotView, CareEvent, CareEventUpdate, CareNote,
+  CareNoteUpdate, NewBabyProfile, NewCareEvent, NewCareNote, NewReminder, Reminder, OutboxEntry,
   BabyCareServiceOptions,
 } from "./types";
 import { BABY_CARE_SCHEMA_VERSION } from "./types";
 
-export type BabyCareListener = (snapshot: BabyCareSnapshot) => void;
+export type BabyCareListener = (snapshot: BabyCareSnapshotView) => void;
 
 const defaultZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const clone = <T>(value: T): T => structuredClone(value);
+const deepFreeze = <T>(value: T): T => {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key]);
+  return value;
+};
 
 export class BabyCareService {
   private snapshot: BabyCareSnapshot;
   // Stable public view handed out by getSnapshot(). React's useSyncExternalStore
   // requires the same object identity until an actual write invalidates it.
-  private cachedSnapshot: BabyCareSnapshot;
+  // It is deep-frozen so callers cannot mutate it and poison later reads.
+  private cachedSnapshot: BabyCareSnapshotView;
   private readonly repository: BabyCareRepository;
   private readonly idFactory: () => string;
   private readonly clock: () => number;
@@ -34,15 +41,16 @@ export class BabyCareService {
     this.clock = options.clock ?? (() => Date.now());
     this.alarmHooks = options.alarmHooks;
     this.snapshot = this.emptySnapshot();
-    this.cachedSnapshot = clone(this.snapshot);
+    this.cachedSnapshot = deepFreeze(clone(this.snapshot));
     this.readyPromise = this.load();
   }
 
   // Every internal snapshot assignment goes through here so the cached public
-  // view is rebuilt in lockstep and never aliases `this.snapshot`.
+  // view is rebuilt in lockstep and never aliases `this.snapshot`. The public
+  // copy is frozen; the mutable internal snapshot is what writes operate on.
   private setSnapshot(next: BabyCareSnapshot): void {
     this.snapshot = clone(next);
-    this.cachedSnapshot = clone(next);
+    this.cachedSnapshot = deepFreeze(clone(next));
   }
 
   private emptySnapshot(): BabyCareSnapshot {
@@ -60,7 +68,7 @@ export class BabyCareService {
   }
 
   async ready(): Promise<void> { await this.readyPromise; }
-  getSnapshot(): BabyCareSnapshot { return this.cachedSnapshot; }
+  getSnapshot(): BabyCareSnapshotView { return this.cachedSnapshot; }
   subscribe(listener: BabyCareListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -222,7 +230,7 @@ export class BabyCareService {
       return { value: clone(next.settings), entity: "settings", entityId: "settings", payload: next.settings };
     });
   }
-  report(babyId: string, from: number, to: number): BabyCareReport { return buildReport(babyId, this.snapshot.events, from, to); }
+  report(babyId: string, from: number, to: number): BabyCareReport { return buildReport(babyId, clone(this.snapshot.events), from, to); }
   async listOutbox(): Promise<OutboxEntry[]> { return this.repository.listOutbox ? this.repository.listOutbox() : []; }
   async acknowledgeOutbox(ids: string[]): Promise<void> { if (this.repository.acknowledgeOutbox) await this.repository.acknowledgeOutbox(ids); }
   async clear(): Promise<void> { await this.enqueue(async () => { await this.readyPromise; await this.repository.clear(); this.setSnapshot(this.emptySnapshot()); for (const listener of this.listeners) listener(this.getSnapshot()); }); }

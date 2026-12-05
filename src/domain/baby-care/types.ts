@@ -80,6 +80,20 @@ export interface BabyCareSnapshot {
   settings: BabyCareSettings;
 }
 
+export type DeepReadonly<T> = T extends (...args: never[]) => unknown
+  ? T
+  : T extends readonly (infer U)[]
+    ? ReadonlyArray<DeepReadonly<U>>
+    : T extends object
+      ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+      : T;
+
+/**
+ * Read-only view handed out by BabyCareService.getSnapshot(): frozen at runtime
+ * and immutable at the type level so callers cannot mutate service state.
+ */
+export type BabyCareSnapshotView = DeepReadonly<BabyCareSnapshot>;
+
 export type NewBabyProfile = Pick<BabyProfile, "displayName" | "birthDate" | "birthTime" | "timeZone">;
 export type BabyProfileUpdate = Partial<NewBabyProfile>;
 
