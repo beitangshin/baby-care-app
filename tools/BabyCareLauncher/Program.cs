@@ -21,7 +21,7 @@ if (cloudflared is not null)
 {
     StartConsole($"\"{cloudflared}\" tunnel --url http://127.0.0.1:5173 --no-autoupdate", appDirectory, "宝宝护理日历 - Cloudflare Tunnel");
 }
-Process.Start(new ProcessStartInfo("http://localhost:5173/") { UseShellExecute = true });
+Process.Start(new ProcessStartInfo("http://192.168.10.200:5173/") { UseShellExecute = true });
 
 static string? FindCloudflared()
 {
