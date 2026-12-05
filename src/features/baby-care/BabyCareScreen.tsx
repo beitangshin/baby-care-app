@@ -279,7 +279,7 @@ export function BabyCareScreen({ service }: { service: BabyCareService }) {
         <section className="baby-card" aria-labelledby="copy-care-title" style={glassStyle}>
           <div className="section-heading"><div><p className="eyebrow">批量排期</p><h2 id="copy-care-title">复制护理安排</h2></div><button className="button button-secondary" type="button" aria-expanded={showCopyForm} aria-controls="copy-care-form" onClick={() => setShowCopyForm((value) => !value)}>{showCopyForm ? "收起" : "展开表单"}</button></div>
           {showCopyForm && <form className="baby-form" id="copy-care-form" onSubmit={submitCopy}>
-            <p className="muted-copy">将来源日期的所有护理事项复制到目标日期范围，已有安排由领域服务负责去重。</p>
+            <p className="muted-copy">将来源日期的未删除护理事项复制到目标日期范围；来源日期会跳过，已有安排会保留且不会被覆盖。</p>
             <div className="form-grid">
               <label className="form-field"><span>来源日期</span><input required type="date" value={copySourceDate} onChange={(event) => setCopySourceDate(event.target.value)} /></label>
               <label className="form-field"><span>目标起始日期</span><input required type="date" value={copyStartDate} onChange={(event) => setCopyStartDate(event.target.value)} /></label>
