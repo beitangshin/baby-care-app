@@ -32,4 +32,4 @@ Reminders are best-effort window timers while the app is open and visible. They 
 
 ## Scope
 
-This package intentionally contains only baby-care functionality. It has no remote-service imports, and all dates are converted using the configured IANA time zone, including daylight-saving transitions.
+This package intentionally contains only baby-care functionality. Shared LAN persistence is provided by the optional same-origin API with IndexedDB fallback when the API is unavailable. All dates are converted using the configured IANA time zone, including daylight-saving transitions.
