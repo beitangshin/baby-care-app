@@ -168,10 +168,25 @@ export class BabyCareService {
       const copiedReminders: Reminder[] = [];
       for (const targetDate of targetDates) {
         for (const source of sourceEvents) {
+          const alreadyPresent = next.events.some((event) =>
+            event.deletedAt === null &&
+            event.babyId === source.babyId &&
+            event.localDate === targetDate &&
+            event.category === source.category &&
+            event.localTime === source.localTime &&
+            event.note === source.note,
+          );
+          if (alreadyPresent) continue;
+
+          const startsAt = localDateTimeToEpoch(targetDate, source.localTime, source.timeZone);
+          const roundTrip = epochToLocal(startsAt, source.timeZone);
+          if (roundTrip.date !== targetDate || roundTrip.time !== source.localTime) {
+            throw new Error(`目标日期 ${targetDate} 的时间 ${source.localTime} 在时区 ${source.timeZone} 不存在（夏令时变更）`);
+          }
           const copied: CareEvent = {
             ...clone(source),
             id: this.idFactory(),
-            startsAt: localDateTimeToEpoch(targetDate, source.localTime, source.timeZone),
+            startsAt,
             localDate: targetDate,
             recurrence: null,
             occurrenceId: null,
@@ -198,6 +213,7 @@ export class BabyCareService {
         }
       }
 
+      if (copiedEvents.length === 0) return [];
       next.revision = this.snapshot.revision + 1;
       const outbox: OutboxEntry[] = [
         ...copiedEvents.map((event) => ({

@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
-import { addCalendarDays, dayOfWeek, epochToLocal } from "../../domain/baby-care/time";
+import { addCalendarDays, assertLocalDate, dayOfWeek, epochToLocal } from "../../domain/baby-care/time";
 import type { BabyCareService } from "../../domain/baby-care/service";
 import type { BabyCareSnapshotView, CareEvent, CareEventCategory } from "../../domain/baby-care/types";
 import { useBabyCare } from "../../app/useBabyCare";
@@ -60,6 +60,7 @@ function shiftMonth(value: string, amount: number): string {
 
 /** Build complete Monday-to-Sunday weeks, including adjacent-month placeholders. */
 export function buildCalendarDays(value: string): CalendarDay[] {
+  try { assertLocalDate(`${value}-01`); } catch { return []; }
   const firstDate = `${value}-01`;
   const [yearValue, monthValue] = value.split("-").map(Number);
   const year = yearValue ?? 0;
@@ -127,6 +128,10 @@ export function BabyCareScreen({ service }: { service: BabyCareService }) {
   }), [monthEvents]);
 
   const chooseDate = (date: string) => {
+    try { assertLocalDate(date); } catch {
+      setFeedback({ kind: "error", message: "请选择有效日期。" });
+      return;
+    }
     setSelectedDate(date);
     setCalendarMonth(monthKey(date));
   };
@@ -163,6 +168,14 @@ export function BabyCareScreen({ service }: { service: BabyCareService }) {
   const submitCopy = async (event: FormEvent) => {
     event.preventDefault();
     if (!baby) { setFeedback({ kind: "error", message: "请先添加宝宝资料。" }); return; }
+    try {
+      assertLocalDate(copySourceDate);
+      assertLocalDate(copyStartDate);
+      assertLocalDate(copyEndDate);
+    } catch {
+      setFeedback({ kind: "error", message: "来源和目标日期不能为空且必须有效。" });
+      return;
+    }
     if (copyStartDate > copyEndDate) {
       setFeedback({ kind: "error", message: "目标起始日期不能晚于目标结束日期。" });
       return;
@@ -235,32 +248,47 @@ export function BabyCareScreen({ service }: { service: BabyCareService }) {
             <span><strong>{monthStats.completed}</strong> 项已完成</span>
           </div>
           <div className="calendar-grid" role="grid" aria-label={`${monthTitle(calendarMonth)}月历`}>
-            {WEEKDAY_LABELS.map((label) => <div className="calendar-weekday" role="columnheader" key={label}>{label}</div>)}
-            {calendarDays.map(({ date, inMonth }) => {
-              const dayEvents = eventsByDate.get(date) ?? [];
-              const isToday = date === currentToday;
-              const isSelected = date === selectedDate;
-              return <button
-                className={`calendar-day ${inMonth ? "" : "is-outside"} ${isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}`}
-                type="button"
-                role="gridcell"
-                key={date}
-                data-date={date}
-                aria-current={isToday ? "date" : undefined}
-                aria-pressed={isSelected}
-                aria-label={announceDate(date, dayEvents.length, isToday, isSelected)}
-                onClick={() => chooseDate(date)}
-              >
-                <span className="calendar-day-number">{Number(date.slice(-2))}</span>
-                {isToday && <span className="calendar-day-state">今天</span>}
-                {isSelected && !isToday && <span className="calendar-day-state">已选</span>}
-                <span className="calendar-day-events" aria-hidden="true">
-                  {dayEvents.slice(0, MAX_EVENT_TAGS).map((item) => <span className="calendar-event-tag" key={item.id}>{item.localTime} {CATEGORY_LABELS[item.category]}</span>)}
-                  {dayEvents.length > MAX_EVENT_TAGS && <span className="calendar-event-more">+{dayEvents.length - MAX_EVENT_TAGS} 项</span>}
-                </span>
-                <span className="calendar-event-count">{dayEvents.length > 0 ? `${dayEvents.length}项` : ""}</span>
-              </button>;
-            })}
+            <div className="calendar-weekdays" role="row">
+              {WEEKDAY_LABELS.map((label) => <div className="calendar-weekday" role="columnheader" key={label}>{label}</div>)}
+            </div>
+            <div className="calendar-days">
+              {Array.from({ length: Math.ceil(calendarDays.length / 7) }, (_, weekIndex) => (
+                <div className="calendar-week" role="row" key={`week-${weekIndex}`}>
+                  {calendarDays.slice(weekIndex * 7, weekIndex * 7 + 7).map(({ date, inMonth }) => {
+                    const dayEvents = eventsByDate.get(date) ?? [];
+                    const isToday = date === currentToday;
+                    const isSelected = date === selectedDate;
+                    return <div role="gridcell" aria-selected={isSelected} key={date}>
+                      <button
+                        className={`calendar-day ${inMonth ? "" : "is-outside"} ${isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}`}
+                        type="button"
+                        aria-selected={isSelected}
+                        data-date={date}
+                        aria-current={isToday ? "date" : undefined}
+                        aria-pressed={isSelected}
+                        aria-label={announceDate(date, dayEvents.length, isToday, isSelected)}
+                        onClick={() => chooseDate(date)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            chooseDate(date);
+                          }
+                        }}
+                      >
+                        <span className="calendar-day-number">{Number(date.slice(-2))}</span>
+                        {isToday && <span className="calendar-day-state">今天</span>}
+                        {isSelected && !isToday && <span className="calendar-day-state">已选</span>}
+                        <span className="calendar-day-events" aria-hidden="true">
+                          {dayEvents.slice(0, MAX_EVENT_TAGS).map((item) => <span className="calendar-event-tag" key={item.id}>{item.localTime} {CATEGORY_LABELS[item.category]}</span>)}
+                          {dayEvents.length > MAX_EVENT_TAGS && <span className="calendar-event-more">+{dayEvents.length - MAX_EVENT_TAGS} 项</span>}
+                        </span>
+                        <span className="calendar-event-count">{dayEvents.length > 0 ? `${dayEvents.length}项` : ""}</span>
+                      </button>
+                    </div>;
+                  })}
+                </div>
+              ))}
+            </div>
           </div>
         </section>
         <section className="baby-card calendar-toolbar" aria-label="选择日期" style={glassStyle}>

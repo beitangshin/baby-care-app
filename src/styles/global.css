@@ -1814,6 +1814,10 @@ summary:focus-visible {
   background: rgb(157 149 228 / 20%);
 }
 
+.calendar-days > [role="gridcell"] {
+  min-width: 0;
+}
+
 .calendar-day,
 .calendar-cell,
 .calendar-grid__day {

@@ -166,6 +166,41 @@ describe("BabyCareService.copySchedule", () => {
     expect(repository.snapshot?.events.find((event) => event.id === "clone-1")?.note).toBe("晚睡");
   });
 
+  it("skips equivalent active target events and is idempotent across repeated copies", async () => {
+    const snapshot = baseSnapshot();
+    const existing = sourceEvent({ id: "existing-equivalent", localDate: "2026-04-01", startsAt: localDateTimeToEpoch("2026-04-01", "22:30", "Europe/Berlin") });
+    snapshot.events = [sourceEvent(), existing];
+    const { service, repository } = serviceWith(snapshot, ["clone-1", "outbox-1"]);
+    let saveCount = 0;
+    const save = repository.save.bind(repository);
+    repository.save = async (...args) => { saveCount += 1; await save(...args); };
+    await service.ready();
+
+    await expect(service.copySchedule({ babyId: "baby-1", sourceDate: "2026-03-28", targetDates: ["2026-04-01"] })).resolves.toEqual([]);
+    expect(saveCount).toBe(0);
+    expect(service.listEvents("baby-1")).toHaveLength(2);
+    const first = await service.copySchedule({ babyId: "baby-1", sourceDate: "2026-03-28", targetDates: ["2026-04-02"] });
+    const second = await service.copySchedule({ babyId: "baby-1", sourceDate: "2026-03-28", targetDates: ["2026-04-02"] });
+    expect(first).toHaveLength(1);
+    expect(second).toEqual([]);
+    expect(saveCount).toBe(1);
+    expect(service.listEvents("baby-1")).toHaveLength(3);
+  });
+
+  it("rejects nonexistent DST wall times atomically", async () => {
+    const snapshot = baseSnapshot();
+    snapshot.events = [sourceEvent({ localTime: "02:30", startsAt: localDateTimeToEpoch("2026-03-28", "02:30", "Europe/Berlin") })];
+    const { service, repository } = serviceWith(snapshot, ["unused"]);
+    let saveCount = 0;
+    const save = repository.save.bind(repository);
+    repository.save = async (...args) => { saveCount += 1; await save(...args); };
+    await service.ready();
+
+    await expect(service.copySchedule({ babyId: "baby-1", sourceDate: "2026-03-28", targetDates: ["2026-03-29", "2026-03-30"] })).rejects.toThrow("不存在");
+    expect(saveCount).toBe(0);
+    expect(service.listEvents("baby-1")).toHaveLength(1);
+  });
+
   it("waits for initial load before saving and serializes with other writes", async () => {
     let releaseLoad!: (snapshot: BabyCareSnapshot) => void;
     let saveCount = 0;
