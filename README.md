@@ -16,7 +16,7 @@ For shared LAN data, `npm run dev` starts both the dependency-free Node data ser
 npm run dev
 ```
 
-The data server listens on `0.0.0.0:8787` by default (override with `BABY_CARE_DATA_HOST`) and stores the validated snapshot atomically in the ignored file `data/baby-care.json`. Vite proxies same-origin `/api/baby-care` to it, so devices opening `http://<电脑局域网IP>:5173/` over the same LAN share the same state. If the API is unavailable, the app visibly falls back to IndexedDB (or memory when IndexedDB is unavailable). The production bundle is emitted to `dist/`; the service worker caches the app shell for offline reopening.
+The data server listens on `127.0.0.1:8787` by default and stores the validated snapshot atomically in the ignored file `data/baby-care.json`. Vite proxies same-origin `/api/baby-care` to it, so devices opening `http://<电脑局域网IP>:5173/` over the same LAN share the same state; in this default setup, only Vite's port `5173` needs LAN firewall access. Keep the data server loopback-bound unless direct API exposure is intentional; set `BABY_CARE_DATA_HOST=0.0.0.0` only for that case, and then expose/firewall port `8787` separately. If the API is unavailable, the app visibly falls back to IndexedDB (or memory when IndexedDB is unavailable). The production bundle is emitted to `dist/`; the service worker caches the app shell for offline reopening.
 
 On Windows, allow LAN access to the Vite port from an **Administrator PowerShell** (the application must not change firewall policy itself):
 
