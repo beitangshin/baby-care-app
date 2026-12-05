@@ -132,6 +132,36 @@ describe("baby-care service", () => {
     expect((await service.listOutbox()).at(-1)?.operation).toBe("delete");
   });
 
+  it("updates care entries and moves event-start reminders with the event", async () => {
+    let nextId = 0;
+    const scheduled: Array<{ reminderId: string; triggerAt: number }> = [];
+    const service = new BabyCareService(new MemoryBabyCareRepository(), {
+      idFactory: () => `id-${++nextId}`,
+      clock: () => 1_700_000_000_000,
+      alarmHooks: {
+        schedule: (request) => { scheduled.push({ reminderId: request.reminderId, triggerAt: request.triggerAt }); },
+        cancel: () => undefined,
+      },
+    });
+    await service.ready();
+    const baby = await service.addBaby({ displayName: "小宝", birthDate: "2026-01-02", birthTime: null, timeZone: "UTC" });
+    const created = await service.addEvent({
+      babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "08:00", note: "初始记录",
+    });
+    await service.addReminder({ eventId: created.id, triggerAt: created.startsAt });
+
+    const updated = await service.updateEvent(created.id, {
+      localDate: "2026-01-03", localTime: "09:30", note: "奶量 120 ml",
+    });
+
+    expect(updated.localDate).toBe("2026-01-03");
+    expect(updated.localTime).toBe("09:30");
+    expect(updated.note).toBe("奶量 120 ml");
+    const reminder = service.listReminders(created.id)[0];
+    expect(reminder?.triggerAt).toBe(updated.startsAt);
+    expect(scheduled.at(-1)).toMatchObject({ reminderId: reminder?.id, triggerAt: updated.startsAt });
+  });
+
   it("rejects blank profiles before writing", async () => {
     const repository = new MemoryBabyCareRepository();
     const service = new BabyCareService(repository, { idFactory: () => "unused" });

@@ -252,17 +252,39 @@ export class BabyCareService {
   }
   createEvent(input: NewCareEvent): Promise<CareEvent> { return this.addEvent(input); }
   async updateEvent(id: string, update: CareEventUpdate): Promise<CareEvent> {
-    return this.mutate((next, now) => {
+    let rescheduleReminders = false;
+    const updated = await this.mutate((next, now) => {
       const event = next.events.find((item) => item.id === id); if (!event || event.deletedAt !== null) throw new Error("事件不存在");
+      const previousStartsAt = event.startsAt;
       const candidate = { ...event, ...update };
       assertCareEvent(candidate);
       if (update.localDate || update.localTime || update.timeZone) {
         const zone = candidate.timeZone;
         candidate.startsAt = localDateTimeToEpoch(candidate.localDate, candidate.localTime, zone);
       }
+      const scheduleChanged = candidate.startsAt !== previousStartsAt;
+      if (scheduleChanged) {
+        for (const reminder of next.reminders) {
+          if (reminder.eventId !== id || !reminder.enabled) continue;
+          // Reminders created by the UI track the event start. Keep custom offsets intact.
+          if (reminder.triggerAt === previousStartsAt) {
+            reminder.triggerAt = candidate.startsAt;
+            reminder.updatedAt = now;
+            rescheduleReminders = true;
+          }
+        }
+      }
       Object.assign(event, candidate, { updatedAt: now });
       return { value: clone(event), entity: "event", entityId: id, payload: event };
     });
+    if (rescheduleReminders && this.alarmHooks) {
+      for (const reminder of this.listReminders(id)) {
+        if (reminder.enabled) {
+          await this.alarmHooks.schedule({ reminderId: reminder.id, eventId: id, triggerAt: reminder.triggerAt, title: "宝宝提醒", body: "护理事项提醒" });
+        }
+      }
+    }
+    return updated;
   }
   async deleteEvent(id: string): Promise<void> {
     await this.mutate((next, now) => {
