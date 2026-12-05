@@ -109,6 +109,13 @@ export interface NewCareEvent {
   completed?: boolean;
   recurrence?: RecurrenceRule | null;
 }
+
+export interface CopyCareScheduleInput {
+  babyId: string;
+  sourceDate: string;
+  targetDates: string[];
+}
+
 export type CareEventUpdate = Partial<Omit<NewCareEvent, "babyId">> & { babyId?: string };
 
 export interface NewCareNote { babyId: string; body: string; }

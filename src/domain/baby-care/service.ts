@@ -1,11 +1,11 @@
 import { assertBabyProfile, assertCareEvent, assertRecurrence } from "./validation";
-import { epochToLocal, localDateTimeToEpoch } from "./time";
+import { assertLocalDate, epochToLocal, localDateTimeToEpoch } from "./time";
 import { buildReport } from "./reports";
 import { migrateBabyCareSnapshot } from "./storage";
 import type {
   AlarmHooks, BabyCareReport, BabyCareRepository, BabyCareSettings, BabyCareSnapshot,
   BabyProfile, BabyProfileUpdate, BabyCareSnapshotView, CareEvent, CareEventUpdate, CareNote,
-  CareNoteUpdate, NewBabyProfile, NewCareEvent, NewCareNote, NewReminder, Reminder, OutboxEntry,
+  CareNoteUpdate, CopyCareScheduleInput, NewBabyProfile, NewCareEvent, NewCareNote, NewReminder, Reminder, OutboxEntry,
   BabyCareServiceOptions,
 } from "./types";
 import { BABY_CARE_SCHEMA_VERSION } from "./types";
@@ -20,6 +20,17 @@ const deepFreeze = <T>(value: T): T => {
   for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key]);
   return value;
 };
+
+function normalizeLocalDate(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim();
+  try {
+    assertLocalDate(normalized);
+    return normalized;
+  } catch {
+    return null;
+  }
+}
 
 export class BabyCareService {
   private snapshot: BabyCareSnapshot;
@@ -134,6 +145,77 @@ export class BabyCareService {
   listEvents(babyId?: string, includeDeleted = false): CareEvent[] {
     return this.snapshot.events.filter((event) => (!babyId || event.babyId === babyId) && (includeDeleted || event.deletedAt === null)).map(clone);
   }
+
+  async copySchedule(input: CopyCareScheduleInput): Promise<CareEvent[]> {
+    return this.enqueue(async () => {
+      await this.readyPromise;
+      const babyId = typeof input?.babyId === "string" ? input.babyId.trim() : "";
+      const sourceDate = normalizeLocalDate(input?.sourceDate);
+      const targetDates = Array.isArray(input?.targetDates)
+        ? [...new Set(input.targetDates.map(normalizeLocalDate).filter((date): date is string => date !== null))]
+            .filter((date) => date !== sourceDate)
+        : [];
+      if (!babyId || !sourceDate || targetDates.length === 0) return [];
+
+      const sourceEvents = this.snapshot.events.filter((event) =>
+        event.babyId === babyId && event.localDate === sourceDate && event.deletedAt === null,
+      );
+      if (sourceEvents.length === 0) return [];
+
+      const next = clone(this.snapshot);
+      const now = this.clock();
+      const copiedEvents: CareEvent[] = [];
+      const copiedReminders: Reminder[] = [];
+      for (const targetDate of targetDates) {
+        for (const source of sourceEvents) {
+          const copied: CareEvent = {
+            ...clone(source),
+            id: this.idFactory(),
+            startsAt: localDateTimeToEpoch(targetDate, source.localTime, source.timeZone),
+            localDate: targetDate,
+            recurrence: null,
+            occurrenceId: null,
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+          };
+          copiedEvents.push(copied);
+          next.events.push(copied);
+
+          for (const reminder of next.reminders.filter((item) => item.eventId === source.id)) {
+            const copiedReminder: Reminder = {
+              ...clone(reminder),
+              id: this.idFactory(),
+              eventId: copied.id,
+              triggerAt: copied.startsAt + (reminder.triggerAt - source.startsAt),
+              deliveredAt: null,
+              createdAt: now,
+              updatedAt: now,
+            };
+            copiedReminders.push(copiedReminder);
+            next.reminders.push(copiedReminder);
+          }
+        }
+      }
+
+      next.revision = this.snapshot.revision + 1;
+      const outbox: OutboxEntry[] = [
+        ...copiedEvents.map((event) => ({
+          id: this.idFactory(), entity: "event" as const, entityId: event.id, operation: "upsert" as const,
+          payload: clone(event), revision: next.revision, createdAt: now, attempts: 0, acknowledgedAt: null,
+        })),
+        ...copiedReminders.map((reminder) => ({
+          id: this.idFactory(), entity: "reminder" as const, entityId: reminder.id, operation: "upsert" as const,
+          payload: clone(reminder), revision: next.revision, createdAt: now, attempts: 0, acknowledgedAt: null,
+        })),
+      ];
+      await this.repository.save(next, outbox);
+      this.setSnapshot(next);
+      for (const listener of this.listeners) listener(this.getSnapshot());
+      return clone(copiedEvents);
+    });
+  }
+
   getEvent(id: string): CareEvent | undefined { const event = this.snapshot.events.find((item) => item.id === id); return event && clone(event); }
   async addEvent(input: NewCareEvent): Promise<CareEvent> {
     assertCareEvent(input);
