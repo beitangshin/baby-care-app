@@ -2,7 +2,6 @@ import { createServer } from "node:http";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createAuth } from "./auth.mjs";
 import { createD1Store } from "./d1-store.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -68,17 +67,9 @@ let store;
 if (configuredD1.length > 0 && configuredD1.length !== d1Names.length) throw new Error("All D1_ACCOUNT_ID, D1_DATABASE_ID and D1_API_TOKEN variables are required");
 if (process.env.NODE_ENV === "production" && configuredD1.length !== d1Names.length) throw new Error("Production requires Cloudflare D1 credentials; refusing ephemeral local storage");
 if (configuredD1.length === d1Names.length) {
-  if (!process.env.BABY_CARE_ACCESS_PASSWORD || !process.env.BABY_CARE_SESSION_SECRET) throw new Error("D1 mode requires BABY_CARE_ACCESS_PASSWORD and BABY_CARE_SESSION_SECRET");
-  if (process.env.BABY_CARE_ACCESS_PASSWORD.length < 12 || process.env.BABY_CARE_SESSION_SECRET.length < 32) throw new Error("Access password must be at least 12 characters and session secret at least 32 characters");
   store = createD1Store({ accountId: process.env.D1_ACCOUNT_ID, databaseId: process.env.D1_DATABASE_ID, apiToken: process.env.D1_API_TOKEN });
 } else store = await createLocalStore();
 await store.initialize();
-
-const auth = createAuth({
-  password: process.env.BABY_CARE_ACCESS_PASSWORD ?? "",
-  secret: process.env.BABY_CARE_SESSION_SECRET ?? "",
-  secureCookies: process.env.NODE_ENV === "production",
-});
 function sendJson(response, status, body, headers = {}) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers });
   response.end(JSON.stringify(body));
@@ -113,19 +104,7 @@ const server = createServer(async (request, response) => {
   try { pathname = new URL(request.url ?? "/", "http://localhost").pathname; }
   catch { return sendJson(response, 400, { error: "Invalid URL" }); }
   if (pathname === "/healthz" && request.method === "GET") return sendJson(response, 200, { ok: true });
-  if (pathname === "/api/auth/session" && request.method === "GET") return sendJson(response, 200, { required: auth.required, authenticated: auth.isAuthorized(request) });
-  if (pathname === "/api/auth/login" && request.method === "POST") {
-    try {
-      const body = await readJson(request, 4096);
-      const result = auth.login(request.socket.remoteAddress, body?.password);
-      if (result.limited) return sendJson(response, 429, { error: "Too many attempts" });
-      if (!result.ok) return sendJson(response, 401, { error: "密码不正确" });
-      return sendJson(response, 200, { ok: true }, result.cookie ? { "Set-Cookie": result.cookie } : {});
-    } catch (error) { return sendJson(response, error.status ?? 400, { error: error.status === 413 ? "Payload too large" : "Invalid request" }); }
-  }
-  if (pathname === "/api/auth/logout" && request.method === "POST") return sendJson(response, 200, { ok: true }, { "Set-Cookie": auth.logoutCookie() });
   if (pathname === "/api/baby-care" || pathname === "/api/admin/import-local") {
-    if (!auth.isAuthorized(request)) return sendJson(response, 401, { error: "Authentication required" });
     if (pathname === "/api/admin/import-local" && request.method !== "POST") return sendJson(response, 405, { error: "Method not allowed" });
     if (pathname === "/api/baby-care" && request.method === "GET") {
       try { await writeQueue; return sendJson(response, 200, await store.readState()); }
@@ -152,6 +131,7 @@ const server = createServer(async (request, response) => {
     }
     return sendJson(response, 405, { error: "Method not allowed" });
   }
+  if (pathname.startsWith("/api/")) return sendJson(response, 404, { error: "Not found" });
   return serveStatic(request, response, pathname);
 });
 server.listen(port, host, () => {

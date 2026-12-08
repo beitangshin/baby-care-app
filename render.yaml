@@ -15,7 +15,3 @@ services:
         sync: false
       - key: D1_API_TOKEN
         sync: false
-      - key: BABY_CARE_ACCESS_PASSWORD
-        sync: false
-      - key: BABY_CARE_SESSION_SECRET
-        sync: false

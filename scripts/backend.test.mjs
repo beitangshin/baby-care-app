@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAuth, SESSION_COOKIE_NAME } from "./auth.mjs";
 import { createD1Store } from "./d1-store.mjs";
 
 const snapshot = { schemaVersion: 1, revision: 2, generation: 1, babies: [], events: [], notes: [], reminders: [], settings: { timeZone: "UTC", weekStartsOn: 1, remindersEnabled: true, updatedAt: 1 } };
@@ -27,30 +26,5 @@ describe("Cloudflare D1 store", () => {
     const request = vi.fn().mockResolvedValue(d1Response([], false, 403));
     const store = createD1Store({ accountId: "acct", databaseId: "db", apiToken: "secret", fetchImpl: request });
     await expect(store.readState()).rejects.toThrow("HTTP 403");
-  });
-});
-
-describe("password session auth", () => {
-  it("issues a signed HttpOnly, Secure, SameSite cookie and expires it", () => {
-    let now = 1000;
-    const auth = createAuth({ password: "a-long-family-password", secret: "s".repeat(40), now: () => now });
-    const result = auth.login("client", "a-long-family-password");
-    expect(result.ok).toBe(true);
-    expect(result.cookie).toContain(`${SESSION_COOKIE_NAME}=`);
-    expect(result.cookie).toContain("HttpOnly");
-    expect(result.cookie).toContain("Secure");
-    expect(result.cookie).toContain("SameSite=Strict");
-    const request = { headers: { cookie: result.cookie.split(";")[0] } };
-    expect(auth.isAuthorized(request)).toBe(true);
-    expect(auth.isAuthorized({ headers: { cookie: `${SESSION_COOKIE_NAME}=forged` } })).toBe(false);
-    now += 8 * 24 * 60 * 60 * 1000;
-    expect(auth.isAuthorized(request)).toBe(false);
-  });
-
-  it("rate limits repeated wrong passwords and rejects partial configuration", () => {
-    const auth = createAuth({ password: "a-long-family-password", secret: "s".repeat(40) });
-    for (let attempt = 0; attempt < 8; attempt += 1) expect(auth.login("client", "wrong").limited).toBe(false);
-    expect(auth.login("client", "wrong")).toMatchObject({ ok: false, limited: true });
-    expect(() => createAuth({ password: "password", secret: "" })).toThrow("configured together");
   });
 });
