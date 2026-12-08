@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: baby-care-calendar
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: D1_ACCOUNT_ID
+        sync: false
+      - key: D1_DATABASE_ID
+        sync: false
+      - key: D1_API_TOKEN
+        sync: false
+      - key: BABY_CARE_ACCESS_PASSWORD
+        sync: false
+      - key: BABY_CARE_SESSION_SECRET
+        sync: false

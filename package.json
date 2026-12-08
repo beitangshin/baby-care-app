@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:data": "node scripts/baby-care-data-server.mjs",
+    "migrate:render": "node scripts/migrate-local-to-render.mjs",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run"
   },

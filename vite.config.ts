@@ -12,7 +12,7 @@ export default defineConfig({
     proxy: { "/api": "http://127.0.0.1:8787" },
   },
   test: {
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/**/*.test.mjs"],
     environment: "node",
     restoreMocks: true,
     clearMocks: true,

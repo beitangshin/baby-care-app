@@ -30,6 +30,21 @@ Reminders are best-effort window timers while the app is open and visible. They 
 
 展开“复制护理安排”，选择来源日期以及目标起始、结束日期后提交。来源日期中未删除的护理事项会复制到每个有效目标日期；来源日期本身会跳过。目标日期已有的护理安排会保留，不会被覆盖（也不会阻止新增复制项）。来源事项的提醒会一并复制，并重置为未发送状态。
 
+## Render + Cloudflare D1 deployment
+
+The checked-in `render.yaml` defines a free Render Docker web service. It serves the built PWA and its same-origin API from one fixed `https://<service>.onrender.com` URL. Production **requires D1 credentials and the password/session secrets**; startup fails instead of silently storing data on Render's ephemeral disk. D1 credentials remain server-side and are never included in the browser bundle. The app uses one D1 row containing the complete snapshot; D1 mode accepts requests up to 1.9 MB to stay below Cloudflare's 2 MB row limit.
+
+1. In Cloudflare, create a D1 database and an API token with the minimum D1 edit permission for that account. Copy the account ID, database ID, and token.
+2. Create strong secrets locally, for example: `node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"`. Use a unique access password of at least 12 characters and a session secret of at least 32 characters.
+3. Push this repository, then create a Render Blueprint from it. In the service environment, fill `D1_ACCOUNT_ID`, `D1_DATABASE_ID`, `D1_API_TOKEN`, `BABY_CARE_ACCESS_PASSWORD`, and `BABY_CARE_SESSION_SECRET`. The app creates its singleton table on first startup. Never put these values in Vite variables or commit them.
+4. **Before anyone opens/uses the new site**, migrate the local server snapshot if it exists. Set `BABY_CARE_MIGRATION_URL` to the Render URL and `BABY_CARE_ACCESS_PASSWORD` to the same password configured in Render, then run `npm run migrate:render`. The command reads `data/baby-care.json`, validates it on the server, and imports only if D1 is still empty. It refuses to overwrite an existing remote snapshot and never deletes/changes the local source file. If there's no local JSON to migrate, skip this step and start using the site.
+
+The server asks for the access password and sets a signed 7-day `HttpOnly; Secure; SameSite=Strict` cookie. Login attempts are rate-limited. Use a long, unique password; this is a shared household gate, not per-person accounts. Baby-care records are hosted in Cloudflare D1 rather than only on your PC, and travel between Render and Cloudflare over HTTPS. Do not use this setup if records must remain local-only.
+
+Cloudflare's current D1 Free limits are 5 million rows read/day, 100,000 rows written/day, 5 GB account-wide storage, 500 MB per database, and 10 databases/account; Free Time Travel retention is 7 days. This app stores one snapshot row, so normal household use should be well within query/storage quotas, though every save replaces that row. When daily limits are exceeded, D1 rejects queries until the quota resets. See [D1 pricing/quotas](https://developers.cloudflare.com/d1/platform/pricing/) and [D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
+
+Render Free services spin down after 15 minutes idle and may take about a minute to wake; their local files are ephemeral and lost on restart/redeploy. The app therefore stores production data in D1, not a Render disk. Render describes its Free tier as intended for testing/hobby use, not production; choose a paid service if consistent availability matters. See [Render Free service limitations](https://render.com/docs/free).
+
 ## Scope
 
-This package intentionally contains only baby-care functionality. Shared LAN persistence is provided by the optional same-origin API with IndexedDB fallback when the API is unavailable. All dates are converted using the configured IANA time zone, including daylight-saving transitions.
+This package intentionally contains only baby-care functionality. Local development defaults to the atomic JSON snapshot in `data/baby-care.json`, with IndexedDB as a visible offline fallback if the local API is unavailable. Production requires Cloudflare D1 and does not fall back to a browser-local copy on API failure. All dates are converted using the configured IANA time zone, including daylight-saving transitions.
