@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createD1Store } from "./d1-store.mjs";
 import { BASE_REVISION_HEADER, checkBaseRevision } from "./sync-protocol.mjs";
 import {
-  authenticate, clearSessionCookie, createAccount, createSession, deleteSession,
+  authenticate, clearSessionCookie, createAccount, createSession, deleteAccount, deleteSession,
   findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
 } from "./auth.mjs";
 
@@ -213,6 +213,19 @@ const server = createServer(async (request, response) => {
         loginFailures.delete(key);
         return sendJson(response, 200, { username: result.username },
           { "Set-Cookie": sessionCookie(result.token, secure) });
+      }
+      if (pathname === "/api/auth/account" && request.method === "DELETE") {
+        const body = await readJson(request, 16_384);
+        const result = await withDb((db) => {
+          const account = findSessionAccount(db, token);
+          if (!account) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
+          if (!authenticate(db, account.username, body?.password)) {
+            throw Object.assign(new Error("密码不正确"), { status: 403, publicMessage: "密码不正确，账号未注销" });
+          }
+          deleteAccount(db, account.id);
+          return { ok: true };
+        });
+        return sendJson(response, 200, result, { "Set-Cookie": clearSessionCookie(secure) });
       }
       if (pathname === "/api/auth/logout" && request.method === "POST") {
         await withDb((db) => deleteSession(db, token));

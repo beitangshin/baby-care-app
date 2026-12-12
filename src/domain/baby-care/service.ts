@@ -188,6 +188,20 @@ export class BabyCareService {
   }
   deleteBaby(id: string): Promise<void> { return this.archiveBaby(id); }
 
+  /** Permanently remove a baby profile together with all its records. */
+  async deleteBabyPermanently(id: string): Promise<{ removedEvents: number }> {
+    return this.mutate((next) => {
+      const baby = next.babies.find((item) => item.id === id);
+      if (!baby) throw new Error("宝宝不存在");
+      const removedEventIds = new Set(next.events.filter((event) => event.babyId === id).map((event) => event.id));
+      next.events = next.events.filter((event) => event.babyId !== id);
+      next.notes = next.notes.filter((note) => note.babyId !== id);
+      next.reminders = next.reminders.filter((reminder) => !removedEventIds.has(reminder.eventId));
+      next.babies = next.babies.filter((item) => item.id !== id);
+      return { value: { removedEvents: removedEventIds.size }, entity: "baby", entityId: id, operation: "delete", payload: baby };
+    });
+  }
+
   /**
    * Merge a duplicate baby profile into another: every event and note moves
    * to the target baby, then the source profile is archived. Used to clean

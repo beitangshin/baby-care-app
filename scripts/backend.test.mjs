@@ -53,7 +53,7 @@ describe("sync base-revision check", () => {
 });
 
 import {
-  authenticate, createAccount, createSession, deleteSession, emptyDb,
+  authenticate, createAccount, createSession, deleteAccount, deleteSession, emptyDb,
   findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
 } from "./auth.mjs";
 
@@ -113,5 +113,20 @@ describe("accounts and sessions", () => {
     expect(roundTripped.accounts.find((item) => item.id === a.id).snapshot).toEqual(snapshot);
     expect(roundTripped.accounts.find((item) => item.id === b.id).snapshot).toBeNull();
     expect(normalizeDb({ nonsense: true }, migrate)).toBeNull();
+  });
+});
+
+describe("delete account", () => {
+  it("removes the account, its data and sessions only", () => {
+    const db = emptyDb();
+    const mom = createAccount(db, "mom", "password-123").account;
+    const dad = createAccount(db, "dad", "password-456").account;
+    mom.snapshot = snapshot;
+    const token = createSession(db, mom.id);
+    expect(deleteAccount(db, mom.id)).toBe(true);
+    expect(db.accounts.map((item) => item.id)).toEqual([dad.id]);
+    expect(findSessionAccount(db, token)).toBeNull();
+    expect(authenticate(db, "mom", "password-123")).toBeNull();
+    expect(deleteAccount(db, mom.id)).toBe(false);
   });
 });

@@ -44,3 +44,15 @@ export async function register(username: string, password: string): Promise<{ us
 export async function logout(): Promise<void> {
   await authRequest("/api/auth/logout", {});
 }
+
+export async function deleteAccount(password: string): Promise<void> {
+  const response = await fetch("/api/auth/account", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    throw new Error(typeof payload.error === "string" ? payload.error : `注销失败（HTTP ${response.status}）`);
+  }
+}

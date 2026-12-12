@@ -158,3 +158,11 @@ export function parseSessionCookie(header) {
   }
   return null;
 }
+
+/** Permanently remove an account, its snapshot and all its sessions. */
+export function deleteAccount(db, accountId) {
+  const before = db.accounts.length;
+  db.accounts = db.accounts.filter((account) => account.id !== accountId);
+  db.sessions = db.sessions.filter((session) => session.accountId !== accountId);
+  return db.accounts.length < before;
+}

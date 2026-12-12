@@ -5,7 +5,7 @@ import { IndexedDbBabyCareRepository, MemoryBabyCareRepository } from "../domain
 import { RemoteBabyCareRepository } from "../domain/baby-care/remoteStorage";
 import type { BabyCareRepository } from "../domain/baby-care/types";
 import { createBrowserAlarmHooks } from "./babyCareAlarms";
-import { fetchAuthStatus, login, logout, register, type AuthStatus } from "./auth";
+import { deleteAccount, fetchAuthStatus, login, logout, register, type AuthStatus } from "./auth";
 
 function createLocalRepository(): BabyCareRepository {
   try { return new IndexedDbBabyCareRepository(); }
@@ -132,6 +132,13 @@ export function App() {
     }
   }, [startService]);
 
+  const handleDeleteAccount = useCallback(async (password: string) => {
+    await deleteAccount(password);
+    setService(null);
+    setUsername(null);
+    setAuthStatus(await fetchAuthStatus().catch(() => ({ authenticated: false, username: null, needsSetup: false, hasLegacyData: false })));
+  }, []);
+
   const handleLogout = useCallback(async () => {
     try { await logout(); } catch { /* session may already be gone */ }
     setService(null);
@@ -188,6 +195,6 @@ export function App() {
   if (!service) return <main className="app-shell"><section className="surface-card"><p>正在加载护理日历…</p></section></main>;
   return <>
     {offlineFallback && <div className="app-sync-status" role="status">共享数据服务暂不可用，当前使用本设备的离线数据。</div>}
-    <BabyCareScreen service={service} syncLabel={offlineFallback ? "本机离线" : syncLabel} username={username} onLogout={offlineFallback ? undefined : () => void handleLogout()} />
+    <BabyCareScreen service={service} syncLabel={offlineFallback ? "本机离线" : syncLabel} username={username} onLogout={offlineFallback ? undefined : () => void handleLogout()} onDeleteAccount={offlineFallback ? undefined : handleDeleteAccount} />
   </>;
 }

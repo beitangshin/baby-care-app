@@ -152,3 +152,19 @@ describe("merge duplicate babies", () => {
     await expect(service.mergeBabies(baby.id, baby.id)).rejects.toThrow("不能合并到自己");
   });
 });
+
+describe("delete baby permanently", () => {
+  it("removes the baby and only its records", async () => {
+    const { service, baby } = await makeService();
+    const other = await service.addBaby({
+      displayName: "二宝", birthDate: "2026-01-02", birthTime: null, timeZone: "UTC",
+    });
+    await service.addEvent({ babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "08:00" });
+    await service.addEvent({ babyId: other.id, category: "sleep", localDate: "2026-01-02", localTime: "20:00" });
+
+    const result = await service.deleteBabyPermanently(other.id);
+    expect(result.removedEvents).toBe(1);
+    expect(service.listBabies().map((item) => item.id)).toEqual([baby.id]);
+    expect(service.listEvents()).toHaveLength(1);
+  });
+});
