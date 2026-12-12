@@ -1,0 +1,57 @@
+name: Build iOS IPA (unsigned, for sideloading)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/ios.yml"
+      - "capacitor.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - "src/**"
+      - "public/**"
+      - "index.html"
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build web assets against the production API
+        env:
+          VITE_API_BASE: https://baby-care-calendar.onrender.com
+        run: npm run build
+      - name: Generate and sync the iOS project
+        run: |
+          npx cap add ios
+          npx cap sync ios
+      - name: Build unsigned .app
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH=$(find build/Build/Products -name "App.app" -maxdepth 3 | head -1)
+          echo "App bundle: $APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry baby-care-unsigned.ipa Payload
+          ls -lh baby-care-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baby-care-ios-unsigned-ipa
+          path: baby-care-unsigned.ipa
+          retention-days: 30
