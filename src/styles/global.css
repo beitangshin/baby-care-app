@@ -2484,3 +2484,10 @@ button.calendar-grid__day {
 .trend-bar-date { height: 0.9rem; color: var(--focus-muted); font-size: 0.62rem; white-space: nowrap; }
 .trend-bars.is-dense { gap: 0.12rem; }
 .trend-bars.is-dense .trend-bar-value { display: none; }
+
+/* Login + baby switcher */
+.login-card { max-width: 26rem; margin: 8vh auto 0; }
+.login-switch { margin-top: 0.6rem; }
+.baby-switcher { padding: 0.15rem 0.3rem; color: inherit; background: transparent; border: 1px solid #3a4b75; border-radius: 8px; font: inherit; font-weight: 750; }
+.baby-list { display: grid; gap: 0.5rem; }
+.action-card.is-current { outline: 2px solid var(--focus-accent-strong); }

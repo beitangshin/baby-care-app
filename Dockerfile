@@ -9,6 +9,6 @@ FROM node:22-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /app/dist ./dist
-COPY scripts/baby-care-data-server.mjs scripts/d1-store.mjs scripts/sync-protocol.mjs ./scripts/
+COPY scripts/baby-care-data-server.mjs scripts/d1-store.mjs scripts/sync-protocol.mjs scripts/auth.mjs ./scripts/
 EXPOSE 10000
 CMD ["node", "scripts/baby-care-data-server.mjs"]

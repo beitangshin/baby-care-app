@@ -51,3 +51,67 @@ describe("sync base-revision check", () => {
     expect(checkBaseRevision("-1:2", snapshot)).toEqual({ ok: false, malformed: true });
   });
 });
+
+import {
+  authenticate, createAccount, createSession, deleteSession, emptyDb,
+  findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
+} from "./auth.mjs";
+
+const migrate = (value) => (value && value.schemaVersion === 1 ? value : null);
+
+describe("accounts and sessions", () => {
+  it("adopts legacy shared data into the first registered account", () => {
+    const db = normalizeDb(snapshot, migrate);
+    expect(db.accounts).toHaveLength(0);
+    expect(db.legacySnapshot).toEqual(snapshot);
+    const { account, adoptedLegacyData } = createAccount(db, "mom", "password-123");
+    expect(adoptedLegacyData).toBe(true);
+    expect(account.snapshot).toEqual(snapshot);
+    expect(db.legacySnapshot).toBeNull();
+    const second = createAccount(db, "dad", "password-456");
+    expect(second.adoptedLegacyData).toBe(false);
+    expect(second.account.snapshot).toBeNull();
+  });
+
+  it("rejects duplicate usernames and weak credentials", () => {
+    const db = emptyDb();
+    createAccount(db, "Mom", "password-123");
+    expect(() => createAccount(db, "mom", "password-456")).toThrow("已被注册");
+    expect(() => createAccount(db, "ab", "password-123")).toThrow("用户名");
+    expect(() => createAccount(db, "valid_name", "short")).toThrow("密码至少 8 位");
+  });
+
+  it("authenticates only with the correct password", () => {
+    const db = emptyDb();
+    const { account } = createAccount(db, "mom", "password-123");
+    expect(authenticate(db, "MOM", "password-123")?.id).toBe(account.id);
+    expect(authenticate(db, "mom", "wrong-password")).toBeNull();
+    expect(authenticate(db, "nobody", "password-123")).toBeNull();
+    expect(account.passwordHash).not.toContain("password-123");
+  });
+
+  it("creates, resolves, expires and deletes sessions", () => {
+    const db = emptyDb();
+    const { account } = createAccount(db, "mom", "password-123");
+    const token = createSession(db, account.id, 1_000);
+    expect(findSessionAccount(db, token, 2_000)?.id).toBe(account.id);
+    expect(findSessionAccount(db, token, 1_000 + 31 * 24 * 60 * 60_000)).toBeNull();
+    expect(findSessionAccount(db, "bogus", 2_000)).toBeNull();
+    deleteSession(db, token);
+    expect(findSessionAccount(db, token, 2_000)).toBeNull();
+    expect(parseSessionCookie(sessionCookie(token, true))).toBe(token);
+    expect(sessionCookie(token, true)).toContain("HttpOnly");
+    expect(sessionCookie(token, true)).toContain("Secure");
+  });
+
+  it("keeps account snapshots isolated in a normalized db", () => {
+    const db = emptyDb();
+    const a = createAccount(db, "mom", "password-123").account;
+    const b = createAccount(db, "dad", "password-456").account;
+    a.snapshot = snapshot;
+    const roundTripped = normalizeDb(JSON.parse(JSON.stringify(db)), migrate);
+    expect(roundTripped.accounts.find((item) => item.id === a.id).snapshot).toEqual(snapshot);
+    expect(roundTripped.accounts.find((item) => item.id === b.id).snapshot).toBeNull();
+    expect(normalizeDb({ nonsense: true }, migrate)).toBeNull();
+  });
+});

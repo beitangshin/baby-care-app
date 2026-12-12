@@ -4,6 +4,10 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createD1Store } from "./d1-store.mjs";
 import { BASE_REVISION_HEADER, checkBaseRevision } from "./sync-protocol.mjs";
+import {
+  authenticate, clearSessionCookie, createAccount, createSession, deleteSession,
+  findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
+} from "./auth.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const statePath = process.env.BABY_CARE_DATA_FILE ? resolve(process.env.BABY_CARE_DATA_FILE) : join(root, "data", "baby-care.json");
@@ -81,6 +85,47 @@ if (configuredD1.length === d1Names.length) {
   store = createD1Store({ accountId: process.env.D1_ACCOUNT_ID, databaseId: process.env.D1_DATABASE_ID, apiToken: process.env.D1_API_TOKEN });
 } else store = await createLocalStore();
 await store.initialize();
+
+async function loadDb() {
+  const db = normalizeDb(await store.readState(), migrateBabyCareSnapshot);
+  if (db === null) throw Object.assign(new Error("Stored state is invalid"), { status: 503 });
+  return db;
+}
+
+/** Serialize read-modify-write cycles so concurrent requests cannot clobber accounts or snapshots. */
+function withDb(mutator) {
+  const run = writeQueue.catch(() => undefined).then(async () => {
+    const db = await loadDb();
+    const result = await mutator(db);
+    await store.writeState(db);
+    return result;
+  });
+  writeQueue = run.catch(() => undefined);
+  return run;
+}
+
+const loginFailures = new Map();
+function loginRateLimited(key) {
+  const now = Date.now();
+  const entry = loginFailures.get(key);
+  if (!entry || now - entry.firstAt > 15 * 60_000) return false;
+  return entry.count >= 10;
+}
+function recordLoginFailure(key) {
+  const now = Date.now();
+  const entry = loginFailures.get(key);
+  if (!entry || now - entry.firstAt > 15 * 60_000) loginFailures.set(key, { count: 1, firstAt: now });
+  else entry.count += 1;
+}
+
+function isSecureRequest(request) {
+  return request.headers["x-forwarded-proto"] === "https";
+}
+function sameOrigin(request) {
+  const origin = request.headers.origin;
+  if (!origin) return true;
+  try { return new URL(origin).host === request.headers.host; } catch { return false; }
+}
 function sendJson(response, status, body, headers = {}) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers });
   response.end(JSON.stringify(body));
@@ -122,37 +167,101 @@ const server = createServer(async (request, response) => {
   try { pathname = new URL(request.url ?? "/", "http://localhost").pathname; }
   catch { return sendJson(response, 400, { error: "Invalid URL" }); }
   if (pathname === "/healthz" && request.method === "GET") return sendJson(response, 200, { ok: true });
-  if (pathname === "/api/baby-care" || pathname === "/api/admin/import-local") {
-    if (pathname === "/api/admin/import-local" && request.method !== "POST") return sendJson(response, 405, { error: "Method not allowed" });
-    if (pathname === "/api/baby-care" && request.method === "GET") {
-      try { await writeQueue; return sendJson(response, 200, await store.readState()); }
-      catch { return sendJson(response, 503, { error: "Unable to read state" }); }
-    }
-    if (pathname === "/api/baby-care" && request.method === "DELETE") {
-      writeQueue = writeQueue.catch(() => undefined).then(async () => {
-        assertBaseRevision(request, await store.readState());
-        await store.clearState();
-      });
-      try { await writeQueue; return sendJson(response, 200, null); }
-      catch (error) { return sendJson(response, error.status ?? 503, { error: error.publicMessage ?? "Unable to clear state", ...(error.current ? { current: error.current } : {}) }); }
-    }
-    if ((pathname === "/api/baby-care" && request.method === "PUT") || pathname === "/api/admin/import-local") {
-      try {
-        const body = await readJson(request, maxPayloadBytes);
-        const candidate = migrateBabyCareSnapshot(body);
-        const importing = pathname === "/api/admin/import-local";
-        if (candidate === null && (body !== null || importing)) return sendJson(response, 400, { error: "Invalid state" });
-        writeQueue = writeQueue.catch(() => undefined).then(async () => {
-          const current = await store.readState();
-          if (importing && current !== null) throw Object.assign(new Error("Remote state already exists"), { status: 409 });
-          if (!importing) assertBaseRevision(request, current);
-          await store.writeState(candidate);
+
+  const secure = isSecureRequest(request);
+  const token = parseSessionCookie(request.headers.cookie);
+  const fail = (error, fallback) => sendJson(response, error.status ?? 503, {
+    error: error.publicMessage ?? fallback,
+    ...(error.current ? { current: error.current } : {}),
+  });
+
+  if (pathname.startsWith("/api/auth/")) {
+    if (request.method !== "GET" && !sameOrigin(request)) return sendJson(response, 403, { error: "Forbidden" });
+    try {
+      if (pathname === "/api/auth/status" && request.method === "GET") {
+        const db = await loadDb();
+        const account = findSessionAccount(db, token);
+        return sendJson(response, 200, {
+          authenticated: account !== null,
+          username: account?.username ?? null,
+          needsSetup: db.accounts.length === 0,
+          hasLegacyData: db.legacySnapshot !== null,
         });
-        await writeQueue;
-        return sendJson(response, 200, importing ? { imported: true } : candidate);
-      } catch (error) { return sendJson(response, error.status ?? 503, { error: error.publicMessage ?? (error.status === 409 ? "Remote state already exists; import refused" : error.status === 413 ? "Payload too large" : error.status === 400 ? "Invalid JSON" : "Unable to write state"), ...(error.current ? { current: error.current } : {}) }); }
+      }
+      if (pathname === "/api/auth/register" && request.method === "POST") {
+        const body = await readJson(request, 16_384);
+        const result = await withDb((db) => {
+          const { account, adoptedLegacyData } = createAccount(db, body?.username, body?.password);
+          return { username: account.username, adoptedLegacyData, token: createSession(db, account.id) };
+        });
+        return sendJson(response, 201, { username: result.username, adoptedLegacyData: result.adoptedLegacyData },
+          { "Set-Cookie": sessionCookie(result.token, secure) });
+      }
+      if (pathname === "/api/auth/login" && request.method === "POST") {
+        const body = await readJson(request, 16_384);
+        const key = `${request.socket.remoteAddress ?? "?"}:${String(body?.username ?? "").toLowerCase()}`;
+        if (loginRateLimited(key)) return sendJson(response, 429, { error: "尝试次数过多，请 15 分钟后再试" });
+        const result = await withDb((db) => {
+          const account = authenticate(db, body?.username, body?.password);
+          if (!account) return null;
+          return { username: account.username, token: createSession(db, account.id) };
+        });
+        if (!result) {
+          recordLoginFailure(key);
+          return sendJson(response, 401, { error: "用户名或密码不正确" });
+        }
+        loginFailures.delete(key);
+        return sendJson(response, 200, { username: result.username },
+          { "Set-Cookie": sessionCookie(result.token, secure) });
+      }
+      if (pathname === "/api/auth/logout" && request.method === "POST") {
+        await withDb((db) => deleteSession(db, token));
+        return sendJson(response, 200, { ok: true }, { "Set-Cookie": clearSessionCookie(secure) });
+      }
+      return sendJson(response, 404, { error: "Not found" });
+    } catch (error) {
+      return fail(error, "认证服务暂不可用");
     }
-    return sendJson(response, 405, { error: "Method not allowed" });
+  }
+
+  if (pathname === "/api/baby-care" || pathname === "/api/admin/import-local") {
+    if (request.method !== "GET" && !sameOrigin(request)) return sendJson(response, 403, { error: "Forbidden" });
+    if (pathname === "/api/admin/import-local" && request.method !== "POST") return sendJson(response, 405, { error: "Method not allowed" });
+    if (pathname === "/api/baby-care" && !["GET", "PUT", "DELETE"].includes(request.method)) {
+      return sendJson(response, 405, { error: "Method not allowed" });
+    }
+    try {
+      if (request.method === "GET") {
+        await writeQueue;
+        const db = await loadDb();
+        const account = findSessionAccount(db, token);
+        if (!account) return sendJson(response, 401, { error: "未登录" });
+        return sendJson(response, 200, account.snapshot);
+      }
+      const body = request.method === "PUT" || pathname === "/api/admin/import-local"
+        ? await readJson(request, maxPayloadBytes)
+        : null;
+      const importing = pathname === "/api/admin/import-local";
+      const candidate = body === null ? null : migrateBabyCareSnapshot(body);
+      if ((request.method === "PUT" || importing) && candidate === null && (body !== null || importing)) {
+        return sendJson(response, 400, { error: "Invalid state" });
+      }
+      const result = await withDb((db) => {
+        const account = findSessionAccount(db, token);
+        if (!account) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
+        if (importing && account.snapshot !== null) {
+          throw Object.assign(new Error("Remote state already exists"), { status: 409 });
+        }
+        if (!importing) assertBaseRevision(request, account.snapshot);
+        account.snapshot = request.method === "DELETE" ? null : candidate;
+        return account.snapshot;
+      });
+      return sendJson(response, 200, importing ? { imported: true } : result);
+    } catch (error) {
+      return fail(error, error.status === 409 ? "Remote state already exists; import refused"
+        : error.status === 413 ? "Payload too large"
+        : error.status === 400 ? "Invalid JSON" : "Unable to access state");
+    }
   }
   if (pathname.startsWith("/api/")) return sendJson(response, 404, { error: "Not found" });
   return serveStatic(request, response, pathname);
