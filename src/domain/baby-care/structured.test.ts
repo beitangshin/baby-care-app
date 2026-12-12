@@ -100,3 +100,38 @@ describe("structured care records", () => {
     });
   });
 });
+
+describe("sleep wake-up time", () => {
+  it("derives duration from endedAt and supports waking up later", async () => {
+    const { service, baby } = await makeService();
+    const start = Date.UTC(2026, 0, 2, 20, 0);
+    const sleep = await service.addEvent({
+      babyId: baby.id, category: "sleep", startsAt: start,
+      localDate: "2026-01-02", localTime: "20:00", completed: true,
+    });
+    expect(sleep).toMatchObject({ endedAt: null, durationMinutes: null });
+
+    const woke = await service.updateEvent(sleep.id, { endedAt: start + 6.5 * 60 * 60_000 });
+    expect(woke.durationMinutes).toBe(390);
+
+    const nap = await service.addEvent({
+      babyId: baby.id, category: "sleep", startsAt: start,
+      localDate: "2026-01-02", localTime: "20:00",
+      endedAt: start + 45 * 60_000,
+    });
+    expect(nap.durationMinutes).toBe(45);
+  });
+
+  it("rejects a wake-up time before the start or on other categories", async () => {
+    const { service, baby } = await makeService();
+    const start = Date.UTC(2026, 0, 2, 20, 0);
+    await expect(service.addEvent({
+      babyId: baby.id, category: "sleep", startsAt: start,
+      localDate: "2026-01-02", localTime: "20:00", endedAt: start - 60_000,
+    })).rejects.toThrow("醒来时间");
+    await expect(service.addEvent({
+      babyId: baby.id, category: "diaper", startsAt: start,
+      localDate: "2026-01-02", localTime: "20:00", endedAt: start + 60_000,
+    })).rejects.toThrow("结束时间只能用于睡眠或喂养记录");
+  });
+});

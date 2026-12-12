@@ -83,7 +83,7 @@ describe("structured detail", () => {
     expect(formatCareDetail(event({ feedingMethod: "bottle", amountMl: 120 }))).toBe("奶瓶 · 120 ml");
     expect(formatCareDetail(event({ feedingMethod: "breast", side: "left", durationMinutes: 20 }))).toBe("亲喂 · 左侧 · 20 分钟");
     expect(formatCareDetail(event({ category: "diaper", diaperKind: "both" }))).toBe("尿+便");
-    expect(formatCareDetail(event({ category: "sleep", durationMinutes: 90 }))).toBe("90 分钟");
+    expect(formatCareDetail(event({ category: "sleep", durationMinutes: 90 }))).toBe("1 小时 30 分钟");
     expect(formatCareDetail(event({}))).toBe("");
   });
 
@@ -100,5 +100,23 @@ describe("structured detail", () => {
     );
     expect(handoff.todayFeedingCount).toBe(2);
     expect(handoff.todayFeedingMl).toBe(120);
+  });
+});
+
+describe("ongoing sleep", () => {
+  it("detects a sleep with no wake-up recorded and clears once ended", () => {
+    const sleeping = event({ category: "sleep", startsAt: NOW - 2 * 60 * 60_000, localTime: "10:00" });
+    expect(buildHandoff([sleeping], NOW, TODAY).ongoingSleep).toBe(sleeping);
+
+    const woke = { ...sleeping, endedAt: NOW, durationMinutes: 120 };
+    expect(buildHandoff([woke], NOW, TODAY).ongoingSleep).toBeNull();
+
+    const stale = event({ category: "sleep", startsAt: NOW - 20 * 60 * 60_000, localDate: "2026-12-11", localTime: "16:00" });
+    expect(buildHandoff([stale], NOW, TODAY).ongoingSleep).toBeNull();
+  });
+
+  it("formats long durations in hours", () => {
+    expect(formatCareDetail(event({ category: "sleep", durationMinutes: 390 }))).toBe("6 小时 30 分钟");
+    expect(formatCareDetail(event({ category: "sleep", startsAt: NOW - 90 * 60_000, endedAt: NOW }))).toBe("1 小时 30 分钟");
   });
 });

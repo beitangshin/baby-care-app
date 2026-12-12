@@ -15,6 +15,7 @@ const event = (overrides: Partial<CareEvent> = {}): CareEvent => ({
   localTime: "08:00",
   timeZone: "Europe/Berlin",
   durationMinutes: null,
+  endedAt: null,
   feedingMethod: null,
   side: null,
   amountMl: null,

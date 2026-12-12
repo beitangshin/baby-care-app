@@ -7,6 +7,7 @@ export interface TrendEvent {
   localDate: string;
   amountMl?: number | null;
   durationMinutes?: number | null;
+  endedAt?: number | null;
   deletedAt: number | null;
 }
 
@@ -78,7 +79,9 @@ function aggregate<T extends TrendEvent>(
       day.feedingMl += event.amountMl ?? 0;
     } else if (event.category === "sleep") {
       day.sleepCount += 1;
-      day.sleepMinutes += event.durationMinutes ?? 0;
+      day.sleepMinutes +=
+        event.durationMinutes ??
+        (event.endedAt != null ? Math.max(0, Math.round((event.endedAt - event.startsAt) / 60_000)) : 0);
     } else if (event.category === "diaper") {
       day.diaperCount += 1;
     } else if (event.category === "medicine") {

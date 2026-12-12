@@ -239,6 +239,7 @@ export class BabyCareService {
             ...clone(source),
             id: this.idFactory(),
             startsAt,
+            endedAt: source.endedAt != null ? source.endedAt + (startsAt - source.startsAt) : null,
             localDate: targetDate,
             recurrence: null,
             occurrenceId: null,
@@ -294,9 +295,14 @@ export class BabyCareService {
       const localDate = input.localDate ?? epochToLocal(input.startsAt ?? now, timeZone).date;
       const localTime = input.localTime ?? epochToLocal(input.startsAt ?? now, timeZone).time;
       const startsAt = input.startsAt ?? localDateTimeToEpoch(localDate, localTime, timeZone);
+      const endedAt = input.endedAt ?? null;
+      if (endedAt !== null && (endedAt <= startsAt || endedAt - startsAt > 24 * 60 * 60_000)) {
+        throw new Error("醒来时间必须晚于开始时间，且在 24 小时内");
+      }
       const event: CareEvent = {
         id: this.idFactory(), babyId: input.babyId, category: input.category, startsAt, localDate, localTime, timeZone,
-        durationMinutes: input.durationMinutes ?? null,
+        durationMinutes: endedAt !== null ? Math.round((endedAt - startsAt) / 60_000) : input.durationMinutes ?? null,
+        endedAt,
         feedingMethod: input.feedingMethod ?? null, side: input.side ?? null,
         amountMl: input.amountMl ?? null, diaperKind: input.diaperKind ?? null,
         note: input.note?.trim() || null, completed: input.completed ?? false,
@@ -318,11 +324,20 @@ export class BabyCareService {
         if (update.side === undefined) candidate.side = null;
         if (update.amountMl === undefined) candidate.amountMl = null;
         if (update.diaperKind === undefined) candidate.diaperKind = null;
+        if (update.endedAt === undefined && update.category !== "sleep" && update.category !== "feeding") candidate.endedAt = null;
       }
       assertCareEvent(candidate);
       if (update.localDate || update.localTime || update.timeZone) {
         const zone = candidate.timeZone;
         candidate.startsAt = localDateTimeToEpoch(candidate.localDate, candidate.localTime, zone);
+      }
+      if (candidate.endedAt != null) {
+        if (candidate.endedAt <= candidate.startsAt || candidate.endedAt - candidate.startsAt > 24 * 60 * 60_000) {
+          throw new Error("醒来时间必须晚于开始时间，且在 24 小时内");
+        }
+        candidate.durationMinutes = Math.round((candidate.endedAt - candidate.startsAt) / 60_000);
+      } else if (update.endedAt === null && update.durationMinutes === undefined) {
+        candidate.durationMinutes = null;
       }
       const scheduleChanged = candidate.startsAt !== previousStartsAt;
       if (scheduleChanged) {

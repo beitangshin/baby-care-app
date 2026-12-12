@@ -90,3 +90,13 @@ describe("trend formatting", () => {
     expect(formatChange(-10)).toBe("较上期 -10%");
   });
 });
+
+describe("sleep duration from wake-up time", () => {
+  it("counts endedAt minus startsAt when durationMinutes is missing", () => {
+    const trends = buildTrends(
+      [event({ category: "sleep", startsAt: NOW - 3 * 60 * 60_000, endedAt: NOW })],
+      END, 7, NOW,
+    );
+    expect(trends.sleepMinutes).toBe(180);
+  });
+});

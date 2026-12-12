@@ -33,6 +33,13 @@ export function assertCareEvent(input: NewCareEvent): void {
   if (input.durationMinutes !== undefined && input.durationMinutes !== null && (!Number.isFinite(input.durationMinutes) || input.durationMinutes < 0 || input.durationMinutes > 24 * 60)) {
     throw new Error("持续时间无效");
   }
+  if (input.endedAt !== undefined && input.endedAt !== null) {
+    if (!Number.isFinite(input.endedAt)) throw new Error("结束时间无效");
+    if (input.category !== "sleep" && input.category !== "feeding") throw new Error("结束时间只能用于睡眠或喂养记录");
+    if (input.startsAt !== undefined && (input.endedAt <= input.startsAt || input.endedAt - input.startsAt > 24 * 60 * 60_000)) {
+      throw new Error("醒来时间必须晚于开始时间，且在 24 小时内");
+    }
+  }
   if (input.feedingMethod !== undefined && input.feedingMethod !== null) {
     if (!(FEEDING_METHODS as readonly string[]).includes(input.feedingMethod)) throw new Error("喂养方式无效");
     if (input.category !== "feeding") throw new Error("喂养方式只能用于喂养记录");

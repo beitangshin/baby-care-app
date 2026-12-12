@@ -11,6 +11,7 @@ export interface HandoffEvent {
   amountMl?: number | null;
   diaperKind?: DiaperKind | null;
   durationMinutes?: number | null;
+  endedAt?: number | null;
   completed: boolean;
   deletedAt: number | null;
 }
@@ -22,6 +23,8 @@ export interface BabyCareHandoff<T extends HandoffEvent> {
   todayCompleted: number;
   todayFeedingCount: number;
   todayFeedingMl: number;
+  /** Latest sleep with no wake-up recorded yet (within 18h), if any. */
+  ongoingSleep: T | null;
 }
 
 const CATEGORIES: CareEventCategory[] = ["feeding", "sleep", "diaper", "medicine", "note"];
@@ -64,6 +67,13 @@ export function buildHandoff<T extends HandoffEvent>(
     todayCompleted: todayEvents.filter((event) => event.completed).length,
     todayFeedingCount: todayFeedings.length,
     todayFeedingMl: todayFeedings.reduce((sum, event) => sum + (event.amountMl ?? 0), 0),
+    ongoingSleep:
+      latest.sleep &&
+      latest.sleep.endedAt == null &&
+      latest.sleep.durationMinutes == null &&
+      now - latest.sleep.startsAt < 18 * 60 * 60_000
+        ? latest.sleep
+        : null,
   };
 }
 
@@ -103,8 +113,11 @@ export function formatCareDetail(event: HandoffEvent): string {
   if (event.side) parts.push(FEED_SIDE_LABELS[event.side]);
   if (event.amountMl != null) parts.push(`${event.amountMl} ml`);
   if (event.diaperKind) parts.push(DIAPER_KIND_LABELS[event.diaperKind]);
-  if (event.durationMinutes != null && event.durationMinutes > 0) {
-    parts.push(`${event.durationMinutes} 分钟`);
+  const minutes =
+    event.durationMinutes ??
+    (event.endedAt != null ? Math.round((event.endedAt - event.startsAt) / 60_000) : null);
+  if (minutes != null && minutes > 0) {
+    parts.push(minutes >= 60 ? `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分钟` : ""}` : `${minutes} 分钟`);
   }
   return parts.join(" · ");
 }

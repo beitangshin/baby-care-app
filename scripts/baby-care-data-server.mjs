@@ -38,6 +38,8 @@ function migrateBabyCareSnapshot(value) {
       categories.has(item.category) && Number.isFinite(item.startsAt) && typeof item.localDate === "string" &&
       typeof item.localTime === "string" && validTimeZone(item.timeZone) &&
       (item.durationMinutes === null || Number.isFinite(item.durationMinutes)) &&
+      (item.endedAt === undefined || item.endedAt === null ||
+        (Number.isFinite(item.endedAt) && item.endedAt > item.startsAt && item.endedAt - item.startsAt <= 24 * 60 * 60_000)) &&
       optionalEnum(item.feedingMethod, feedingMethods) && optionalEnum(item.side, feedSides) &&
       optionalEnum(item.diaperKind, diaperKinds) &&
       (item.amountMl === undefined || item.amountMl === null ||
