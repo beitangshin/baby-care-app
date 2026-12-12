@@ -126,6 +126,25 @@ function sameOrigin(request) {
   if (!origin) return true;
   try { return new URL(origin).host === request.headers.host; } catch { return false; }
 }
+
+// Native shells (Capacitor) call the API cross-origin from a fixed local
+// origin. Only those exact origins get CORS + cross-site session cookies.
+const NATIVE_ORIGINS = new Set(["capacitor://localhost", "https://localhost", "http://localhost"]);
+function nativeOrigin(request) {
+  const origin = request.headers.origin;
+  return origin && NATIVE_ORIGINS.has(origin) ? origin : null;
+}
+function corsHeaders(request) {
+  const origin = nativeOrigin(request);
+  if (!origin) return {};
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, X-Baby-Care-Base-Revision",
+    Vary: "Origin",
+  };
+}
 function sendJson(response, status, body, headers = {}) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers });
   response.end(JSON.stringify(body));
@@ -168,15 +187,26 @@ const server = createServer(async (request, response) => {
   catch { return sendJson(response, 400, { error: "Invalid URL" }); }
   if (pathname === "/healthz" && request.method === "GET") return sendJson(response, 200, { ok: true });
 
-  const secure = isSecureRequest(request);
+  if (request.method === "OPTIONS" && pathname.startsWith("/api/")) {
+    response.writeHead(204, corsHeaders(request));
+    return response.end();
+  }
+  const crossSite = nativeOrigin(request) !== null;
+  const secure = isSecureRequest(request) || crossSite;
+  const sameSite = crossSite ? "None" : "Lax";
   const token = parseSessionCookie(request.headers.cookie);
+  const cors = corsHeaders(request);
+  if (Object.keys(cors).length) {
+    const writeHead = response.writeHead.bind(response);
+    response.writeHead = (status, headers = {}) => writeHead(status, { ...cors, ...headers });
+  }
   const fail = (error, fallback) => sendJson(response, error.status ?? 503, {
     error: error.publicMessage ?? fallback,
     ...(error.current ? { current: error.current } : {}),
   });
 
   if (pathname.startsWith("/api/auth/")) {
-    if (request.method !== "GET" && !sameOrigin(request)) return sendJson(response, 403, { error: "Forbidden" });
+    if (request.method !== "GET" && !sameOrigin(request) && !crossSite) return sendJson(response, 403, { error: "Forbidden" });
     try {
       if (pathname === "/api/auth/status" && request.method === "GET") {
         const db = await loadDb();
@@ -195,7 +225,7 @@ const server = createServer(async (request, response) => {
           return { username: account.username, adoptedLegacyData, token: createSession(db, account.id) };
         });
         return sendJson(response, 201, { username: result.username, adoptedLegacyData: result.adoptedLegacyData },
-          { "Set-Cookie": sessionCookie(result.token, secure) });
+          { "Set-Cookie": sessionCookie(result.token, secure, sameSite) });
       }
       if (pathname === "/api/auth/login" && request.method === "POST") {
         const body = await readJson(request, 16_384);
@@ -212,7 +242,7 @@ const server = createServer(async (request, response) => {
         }
         loginFailures.delete(key);
         return sendJson(response, 200, { username: result.username },
-          { "Set-Cookie": sessionCookie(result.token, secure) });
+          { "Set-Cookie": sessionCookie(result.token, secure, sameSite) });
       }
       if (pathname === "/api/auth/account" && request.method === "DELETE") {
         const body = await readJson(request, 16_384);
@@ -225,11 +255,11 @@ const server = createServer(async (request, response) => {
           deleteAccount(db, account.id);
           return { ok: true };
         });
-        return sendJson(response, 200, result, { "Set-Cookie": clearSessionCookie(secure) });
+        return sendJson(response, 200, result, { "Set-Cookie": clearSessionCookie(secure, sameSite) });
       }
       if (pathname === "/api/auth/logout" && request.method === "POST") {
         await withDb((db) => deleteSession(db, token));
-        return sendJson(response, 200, { ok: true }, { "Set-Cookie": clearSessionCookie(secure) });
+        return sendJson(response, 200, { ok: true }, { "Set-Cookie": clearSessionCookie(secure, sameSite) });
       }
       return sendJson(response, 404, { error: "Not found" });
     } catch (error) {
@@ -238,7 +268,7 @@ const server = createServer(async (request, response) => {
   }
 
   if (pathname === "/api/baby-care" || pathname === "/api/admin/import-local") {
-    if (request.method !== "GET" && !sameOrigin(request)) return sendJson(response, 403, { error: "Forbidden" });
+    if (request.method !== "GET" && !sameOrigin(request) && !crossSite) return sendJson(response, 403, { error: "Forbidden" });
     if (pathname === "/api/admin/import-local" && request.method !== "POST") return sendJson(response, 405, { error: "Method not allowed" });
     if (pathname === "/api/baby-care" && !["GET", "PUT", "DELETE"].includes(request.method)) {
       return sendJson(response, 405, { error: "Method not allowed" });

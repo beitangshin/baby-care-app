@@ -1,12 +1,13 @@
 import type { BabyCareRepository, BabyCareSnapshot, OutboxEntry } from "./types";
 import { migrateBabyCareSnapshot } from "./storage";
+import { API_BASE } from "../../app/apiBase";
 
 export interface RemoteBabyCareRepositoryOptions {
   fetch?: typeof globalThis.fetch;
   endpoint?: string;
 }
 
-export const BABY_CARE_API_PATH = "/api/baby-care";
+export const BABY_CARE_API_PATH = `${API_BASE}/api/baby-care`;
 export const BASE_REVISION_HEADER = "X-Baby-Care-Base-Revision";
 
 /**
@@ -53,7 +54,7 @@ export class RemoteBabyCareRepository implements BabyCareRepository {
   }
 
   async load(): Promise<BabyCareSnapshot | null> {
-    const response = await this.request(this.endpoint, { headers: { Accept: "application/json" } });
+    const response = await this.request(this.endpoint, { credentials: "include", headers: { Accept: "application/json" } });
     if (!response.ok) throw new Error(`远程存储读取失败（HTTP ${response.status}）`);
     const payload: unknown = await response.json();
     const migrated = migrateBabyCareSnapshot(payload);
@@ -65,6 +66,7 @@ export class RemoteBabyCareRepository implements BabyCareRepository {
   async save(snapshot: BabyCareSnapshot, _outbox: OutboxEntry[] = []): Promise<void> {
     const response = await this.request(this.endpoint, {
       method: "PUT",
+      credentials: "include",
       headers: { "Content-Type": "application/json", Accept: "application/json", ...this.baseHeader() },
       body: JSON.stringify(snapshot),
     });
@@ -76,6 +78,7 @@ export class RemoteBabyCareRepository implements BabyCareRepository {
   async clear(): Promise<void> {
     const response = await this.request(this.endpoint, {
       method: "DELETE",
+      credentials: "include",
       headers: { Accept: "application/json", ...this.baseHeader() },
     });
     if (response.status === 409) throw new BabyCareRevisionConflictError();

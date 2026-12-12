@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { Capacitor } from "@capacitor/core";
 import { App } from "./app/App";
 import "./styles/global.css";
 
@@ -12,7 +13,7 @@ createRoot(rootElement).render(
   </StrictMode>,
 );
 
-if (import.meta.env.PROD && "serviceWorker" in navigator) {
+if (import.meta.env.PROD && !Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
   // When a new service worker takes over an already-controlled page, reload
   // once so the new app shell is actually shown instead of the cached one.
   const hadController = Boolean(navigator.serviceWorker.controller);

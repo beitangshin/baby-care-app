@@ -125,6 +125,7 @@ describe("baby-care service", () => {
       category: "sleep",
       localDate: "2026-03-28",
       localTime: "22:30",
+      timeZone: "Europe/Berlin",
       note: "晚睡",
     });
 

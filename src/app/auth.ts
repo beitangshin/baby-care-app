@@ -1,3 +1,5 @@
+import { API_BASE } from "./apiBase";
+
 export interface AuthStatus {
   authenticated: boolean;
   username: string | null;
@@ -6,7 +8,8 @@ export interface AuthStatus {
 }
 
 async function authRequest(path: string, body?: unknown): Promise<Record<string, unknown>> {
-  const response = await fetch(path, {
+  const response = await fetch(`${API_BASE}${path}`, {
+    credentials: "include",
     method: body === undefined ? "GET" : "POST",
     headers: body === undefined ? { Accept: "application/json" } : { "Content-Type": "application/json", Accept: "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -46,7 +49,8 @@ export async function logout(): Promise<void> {
 }
 
 export async function deleteAccount(password: string): Promise<void> {
-  const response = await fetch("/api/auth/account", {
+  const response = await fetch(`${API_BASE}/api/auth/account`, {
+    credentials: "include",
     method: "DELETE",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ password }),

@@ -132,20 +132,20 @@ export function deleteSession(db, token) {
   db.sessions = db.sessions.filter((session) => session.tokenHash !== hash);
 }
 
-export function sessionCookie(token, secure) {
+export function sessionCookie(token, secure, sameSite = "Lax") {
   const parts = [
     `${SESSION_COOKIE}=${token}`,
     "HttpOnly",
     "Path=/",
-    "SameSite=Lax",
+    `SameSite=${sameSite}`,
     `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
   ];
   if (secure) parts.push("Secure");
   return parts.join("; ");
 }
 
-export function clearSessionCookie(secure) {
-  const parts = [`${SESSION_COOKIE}=`, "HttpOnly", "Path=/", "SameSite=Lax", "Max-Age=0"];
+export function clearSessionCookie(secure, sameSite = "Lax") {
+  const parts = [`${SESSION_COOKIE}=`, "HttpOnly", "Path=/", `SameSite=${sameSite}`, "Max-Age=0"];
   if (secure) parts.push("Secure");
   return parts.join("; ");
 }

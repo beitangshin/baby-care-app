@@ -16,7 +16,7 @@ describe("RemoteBabyCareRepository", () => {
     const request = vi.fn().mockResolvedValue(response(snapshot));
     const repository = new RemoteBabyCareRepository({ fetch: request as typeof fetch });
     await expect(repository.load()).resolves.toEqual(snapshot);
-    expect(request).toHaveBeenCalledWith("/api/baby-care", { headers: { Accept: "application/json" } });
+    expect(request).toHaveBeenCalledWith("/api/baby-care", { credentials: "include", headers: { Accept: "application/json" } });
   });
 
   it("saves snapshots with PUT and rejects failed responses", async () => {
@@ -33,7 +33,7 @@ describe("RemoteBabyCareRepository", () => {
     const request = vi.fn().mockResolvedValue(response(null));
     const repository = new RemoteBabyCareRepository({ fetch: request as typeof fetch });
     await repository.clear();
-    expect(request).toHaveBeenCalledWith("/api/baby-care", { method: "DELETE", headers: { Accept: "application/json" } });
+    expect(request).toHaveBeenCalledWith("/api/baby-care", { method: "DELETE", credentials: "include", headers: { Accept: "application/json" } });
   });
 
   it("returns null for an empty server state and rejects malformed data", async () => {
