@@ -149,7 +149,14 @@ export function migrateBabyCareSnapshot(value: unknown): BabyCareSnapshot | null
     revision: Number(candidate.revision),
     generation: Number(candidate.generation),
     babies: structuredClone(candidate.babies),
-    events: structuredClone(candidate.events),
+    // Snapshots saved before structured fields existed simply lack them.
+    events: structuredClone(candidate.events).map((event) => ({
+      ...event,
+      feedingMethod: event.feedingMethod ?? null,
+      side: event.side ?? null,
+      amountMl: event.amountMl ?? null,
+      diaperKind: event.diaperKind ?? null,
+    })),
     notes: structuredClone(notes),
     reminders: structuredClone(reminders),
     settings: structuredClone(settings),
@@ -178,7 +185,7 @@ function isValidEvent(value: unknown): boolean {
       (value.deletedAt !== null && !Number.isFinite(value.deletedAt))) return false;
   try {
     assertTimeZone(value.timeZone);
-    assertCareEvent({ babyId: value.babyId, category: value.category as never, startsAt: value.startsAt as number, localDate: value.localDate, localTime: value.localTime, timeZone: value.timeZone, durationMinutes: value.durationMinutes as number | null, note: value.note, completed: value.completed, recurrence: value.recurrence as never });
+    assertCareEvent({ babyId: value.babyId, category: value.category as never, startsAt: value.startsAt as number, localDate: value.localDate, localTime: value.localTime, timeZone: value.timeZone, durationMinutes: value.durationMinutes as number | null, feedingMethod: (value.feedingMethod ?? null) as never, side: (value.side ?? null) as never, amountMl: (value.amountMl ?? null) as number | null, diaperKind: (value.diaperKind ?? null) as never, note: value.note, completed: value.completed, recurrence: value.recurrence as never });
     assertRecurrence(value.recurrence as never);
     return true;
   } catch { return false; }

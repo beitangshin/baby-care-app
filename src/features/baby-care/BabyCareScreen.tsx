@@ -1,109 +1,109 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { epochToLocal } from "../../domain/baby-care/time";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { addCalendarDays, assertLocalDate, dayOfWeek, epochToLocal } from "../../domain/baby-care/time";
 import type { BabyCareService } from "../../domain/baby-care/service";
-import type { CareEventCategory } from "../../domain/baby-care/types";
+import type { BabyCareSnapshotView, CareEvent, CareEventCategory, DiaperKind, FeedSide, FeedingMethod } from "../../domain/baby-care/types";
 import { useBabyCare } from "../../app/useBabyCare";
 import { requestAlarmPermission } from "../../app/babyCareAlarms";
+import { buildHandoff, DIAPER_KIND_LABELS, FEED_SIDE_LABELS, FEEDING_METHOD_LABELS, formatCareDetail, formatElapsed } from "./handoff";
+import { buildTrends, formatChange, formatHours } from "./trends";
 
-const CATEGORY_LABELS: Record<CareEventCategory, string> = {
-  feeding: "喂养", sleep: "睡眠", diaper: "换尿布", medicine: "用药", note: "记录",
-};
+export type CopyCareScheduleInput = { babyId: string; sourceDate: string; targetDates: string[] };
+type CopyScheduleService = BabyCareService & { copySchedule(input: CopyCareScheduleInput): Promise<CareEvent[]> };
+type Feedback = { kind: "status" | "error"; message: string };
+type CalendarDay = { date: string; inMonth: boolean };
+type SnapshotCareEvent = BabyCareSnapshotView["events"][number];
+
+type View = "today" | "calendar" | "add" | "trends" | "more";
+const QUICK_LOG_CATEGORIES: CareEventCategory[] = ["feeding", "sleep", "diaper", "medicine"];
+const CATEGORY_LABELS: Record<CareEventCategory, string> = { feeding: "喂养", sleep: "睡眠", diaper: "换尿布", medicine: "用药", note: "记录" };
 const categories = Object.keys(CATEGORY_LABELS) as CareEventCategory[];
+const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const MAX_EVENT_TAGS = 2;
 
-function today(zone: string): string {
-  return epochToLocal(Date.now(), zone).date;
+function today(zone: string): string { return epochToLocal(Date.now(), zone).date; }
+function errorText(error: unknown): string { return error instanceof Error ? error.message : "操作失败，请稍后重试"; }
+function monthKey(date: string): string { return date.slice(0, 7); }
+function monthTitle(value: string): string { return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${value}-01T12:00:00Z`)); }
+function shiftMonth(value: string, amount: number): string { const [y = 0, m = 1] = value.split("-").map(Number); return new Date(Date.UTC(y, m - 1 + amount, 1, 12)).toISOString().slice(0, 7); }
+export function buildCalendarDays(value: string): CalendarDay[] {
+  try { assertLocalDate(`${value}-01`); } catch { return []; }
+  const firstDate = `${value}-01`; const [y = 0, m = 1] = value.split("-").map(Number);
+  const lastDate = new Date(Date.UTC(y, m, 0, 12)).toISOString().slice(0, 10);
+  const firstOffset = (dayOfWeek(firstDate) + 6) % 7; const lastOffset = 6 - ((dayOfWeek(lastDate) + 6) % 7);
+  const days: CalendarDay[] = []; const start = addCalendarDays(firstDate, -firstOffset); const end = addCalendarDays(lastDate, lastOffset);
+  for (let date = start; date <= end; date = addCalendarDays(date, 1)) days.push({ date, inMonth: monthKey(date) === value });
+  return days;
+}
+function datesBetween(start: string, end: string): string[] { const dates: string[] = []; for (let date = start; date <= end; date = addCalendarDays(date, 1)) dates.push(date); return dates; }
+function announceDate(date: string, count: number, isToday: boolean, selected: boolean): string { return `${date}${isToday ? "，今天" : ""}${selected ? "，已选中" : ""}，${count}项护理安排`; }
+
+function TrendChart({ title, values, format }: { title: string; values: Array<{ date: string; value: number }>; format: (value: number) => string }) {
+  const max = Math.max(...values.map((item) => item.value), 0);
+  const dense = values.length > 14;
+  return <div className="trend-chart"><h3 className="today-subtitle">{title}</h3><div className={`trend-bars${dense ? " is-dense" : ""}`} role="img" aria-label={`${title}：${values.map((item) => `${item.date.slice(5)} ${format(item.value)}`).join("，")}`}>{values.map((item, index) => <div className="trend-bar-column" key={item.date} title={`${item.date} ${format(item.value)}`}><span className="trend-bar-value">{format(item.value)}</span><div className="trend-bar-track"><div className="trend-bar" style={{ height: max > 0 && item.value > 0 ? `${Math.max(6, (item.value / max) * 100)}%` : "0%" }} /></div><span className="trend-bar-date">{!dense || index % 5 === 0 || index === values.length - 1 ? item.date.slice(5) : ""}</span></div>)}</div></div>;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : "操作失败，请稍后重试";
-}
+export function BabyCareScreen({ service, syncLabel = "本地保存" }: { service: BabyCareService; syncLabel?: string }) {
+  const snapshot = useBabyCare(service); const baby = snapshot.babies.find((item) => item.archivedAt === null); const currentToday = today(snapshot.settings.timeZone);
+  const [selectedDate, setSelectedDate] = useState(currentToday); const [calendarMonth, setCalendarMonth] = useState(() => monthKey(currentToday));
+  const [activeView, setActiveView] = useState<View>("today"); const [now, setNow] = useState(() => Date.now()); const [quickLogging, setQuickLogging] = useState<CareEventCategory | null>(null); const [trendDays, setTrendDays] = useState<7 | 14 | 30>(7); const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [showBabyForm, setShowBabyForm] = useState(!baby); const [showCopyForm, setShowCopyForm] = useState(false); const [showDayDetail, setShowDayDetail] = useState(false); const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [name, setName] = useState(""); const [birthDate, setBirthDate] = useState(currentToday); const [category, setCategory] = useState<CareEventCategory>("feeding"); const [eventTime, setEventTime] = useState("08:00"); const [note, setNote] = useState(""); const [reminder, setReminder] = useState(false);
+  const [feedingMethod, setFeedingMethod] = useState<FeedingMethod | "">(""); const [side, setSide] = useState<FeedSide | "">(""); const [amountMl, setAmountMl] = useState(""); const [durationMinutes, setDurationMinutes] = useState(""); const [diaperKind, setDiaperKind] = useState<DiaperKind | "">("");
+  const [copySourceDate, setCopySourceDate] = useState(selectedDate); const [copyStartDate, setCopyStartDate] = useState(selectedDate); const [copyEndDate, setCopyEndDate] = useState(selectedDate); const [isCopying, setIsCopying] = useState(false);
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 60_000); return () => window.clearInterval(timer); }, []);
+  const babyEvents = useMemo(() => snapshot.events.filter((event) => event.babyId === baby?.id && event.deletedAt === null), [snapshot.events, baby?.id]);
+  const eventsByDate = useMemo(() => { const grouped = new Map<string, SnapshotCareEvent[]>(); for (const event of babyEvents) grouped.set(event.localDate, [...(grouped.get(event.localDate) ?? []), event]); for (const value of grouped.values()) value.sort((a, b) => a.localTime.localeCompare(b.localTime)); return grouped; }, [babyEvents]);
+  const events = useMemo(() => [...(eventsByDate.get(selectedDate) ?? [])].sort((a, b) => a.localTime.localeCompare(b.localTime)), [eventsByDate, selectedDate]);
+  const calendarDays = useMemo(() => buildCalendarDays(calendarMonth), [calendarMonth]); const monthEvents = useMemo(() => babyEvents.filter((event) => monthKey(event.localDate) === calendarMonth), [babyEvents, calendarMonth]);
+  const handoff = useMemo(() => buildHandoff(babyEvents, now, currentToday), [babyEvents, now, currentToday]);
+  const todayEvents = useMemo(() => [...(eventsByDate.get(currentToday) ?? [])].sort((a, b) => a.localTime.localeCompare(b.localTime)), [eventsByDate, currentToday]);
+  const trends = useMemo(() => buildTrends(babyEvents, currentToday, trendDays, now), [babyEvents, currentToday, trendDays, now]);
+  const monthStats = { total: monthEvents.length, completed: monthEvents.filter((event) => event.completed).length, activeDays: new Set(monthEvents.map((event) => event.localDate)).size };
+  const chooseDate = (date: string) => { try { assertLocalDate(date); } catch { setFeedback({ kind: "error", message: "请选择有效日期。" }); return; } setSelectedDate(date); setCalendarMonth(monthKey(date)); setShowDayDetail(true); };
+  const goToToday = () => chooseDate(today(snapshot.settings.timeZone)); const changeMonth = (amount: number) => { const next = shiftMonth(calendarMonth, amount); setCalendarMonth(next); setSelectedDate(`${next}-01`); };
+  const parseOptionalNumber = (value: string): number | null => { const trimmed = value.trim(); return trimmed === "" ? null : Number(trimmed); };
+  const structuredInput = () => ({
+    feedingMethod: category === "feeding" && feedingMethod ? feedingMethod : null,
+    side: category === "feeding" && feedingMethod === "breast" && side ? side : null,
+    amountMl: category === "feeding" && feedingMethod === "bottle" ? parseOptionalNumber(amountMl) : null,
+    diaperKind: category === "diaper" && diaperKind ? diaperKind : null,
+    durationMinutes: category === "feeding" || category === "sleep" ? parseOptionalNumber(durationMinutes) : null,
+  });
+  const resetStructured = () => { setFeedingMethod(""); setSide(""); setAmountMl(""); setDurationMinutes(""); setDiaperKind(""); };
+  const structuredFields = () => <>
+    {category === "feeding" && <div className="form-grid"><label className="form-field"><span>喂养方式</span><select value={feedingMethod} onChange={(event) => setFeedingMethod(event.target.value as FeedingMethod | "")}><option value="">未记录</option>{(Object.keys(FEEDING_METHOD_LABELS) as FeedingMethod[]).map((item) => <option key={item} value={item}>{FEEDING_METHOD_LABELS[item]}</option>)}</select></label>
+    {feedingMethod === "breast" && <label className="form-field"><span>左右侧</span><select value={side} onChange={(event) => setSide(event.target.value as FeedSide | "")}><option value="">未记录</option>{(Object.keys(FEED_SIDE_LABELS) as FeedSide[]).map((item) => <option key={item} value={item}>{FEED_SIDE_LABELS[item]}</option>)}</select></label>}
+    {feedingMethod === "bottle" && <label className="form-field"><span>奶量（ml）</span><input type="number" inputMode="numeric" min="0" step="10" value={amountMl} onChange={(event) => setAmountMl(event.target.value)} placeholder="例如：120" /></label>}</div>}
+    {category === "diaper" && <label className="form-field"><span>尿布类型</span><select value={diaperKind} onChange={(event) => setDiaperKind(event.target.value as DiaperKind | "")}><option value="">未记录</option>{(Object.keys(DIAPER_KIND_LABELS) as DiaperKind[]).map((item) => <option key={item} value={item}>{DIAPER_KIND_LABELS[item]}</option>)}</select></label>}
+    {(category === "feeding" || category === "sleep") && <label className="form-field"><span>持续时间（分钟，可选）</span><input type="number" inputMode="numeric" min="0" step="5" value={durationMinutes} onChange={(event) => setDurationMinutes(event.target.value)} placeholder="例如：20" /></label>}
+  </>;
+  const openBabyForm = () => { setName(baby?.displayName ?? ""); setBirthDate(baby?.birthDate ?? currentToday); setShowBabyForm(true); };
+  const submitBaby = async (event: FormEvent) => { event.preventDefault(); try { if (baby) await service.updateBaby(baby.id, { displayName: name, birthDate }); else await service.addBaby({ displayName: name, birthDate, birthTime: null, timeZone: snapshot.settings.timeZone }); setShowBabyForm(false); setFeedback({ kind: "status", message: "宝宝资料已保存。" }); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } };
+  const submitEvent = async (event: FormEvent) => { event.preventDefault(); if (!baby) { setFeedback({ kind: "error", message: "请先添加宝宝资料。" }); return; } try { const created = await service.addEvent({ babyId: baby.id, category, localDate: selectedDate, localTime: eventTime, note: note || null, ...structuredInput() }); if (reminder) { if (!await requestAlarmPermission()) throw new Error("请允许通知权限后再设置提醒"); await service.addReminder({ eventId: created.id, triggerAt: created.startsAt }); } setNote(""); setReminder(false); resetStructured(); setFeedback({ kind: "status", message: reminder ? "护理事项和提醒已保存。" : "护理事项已保存。" }); setActiveView("calendar"); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } };
+  const submitCopy = async (event: FormEvent) => { event.preventDefault(); if (!baby) { setFeedback({ kind: "error", message: "请先添加宝宝资料。" }); return; } try { assertLocalDate(copySourceDate); assertLocalDate(copyStartDate); assertLocalDate(copyEndDate); } catch { setFeedback({ kind: "error", message: "来源和目标日期不能为空且必须有效。" }); return; } if (copyStartDate > copyEndDate) { setFeedback({ kind: "error", message: "目标起始日期不能晚于目标结束日期。" }); return; } const sourceEvents = eventsByDate.get(copySourceDate) ?? []; if (!sourceEvents.length) { setFeedback({ kind: "status", message: "来源日期没有可复制的护理事项。" }); return; } const targetDates = datesBetween(copyStartDate, copyEndDate); setIsCopying(true); try { const copySchedule = (service as CopyScheduleService).copySchedule; if (typeof copySchedule !== "function") throw new Error("当前护理服务暂不支持批量复制"); const copied = await copySchedule.call(service, { babyId: baby.id, sourceDate: copySourceDate, targetDates }); setFeedback({ kind: "status", message: copied.length ? `已复制 ${copied.length} 项护理安排。` : "没有新增安排（可能目标日期含来源日或已有安排）。" }); setShowCopyForm(false); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } finally { setIsCopying(false); } };
+  const toggleCompleted = async (id: string, completed: boolean) => { try { await service.updateEvent(id, { completed: !completed }); setFeedback({ kind: "status", message: !completed ? "已标记完成。" : "已恢复未完成。" }); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } };
+  const quickLog = async (itemCategory: CareEventCategory) => { if (!baby || quickLogging) return; setQuickLogging(itemCategory); try { const at = Date.now(); const local = epochToLocal(at, snapshot.settings.timeZone); await service.addEvent({ babyId: baby.id, category: itemCategory, startsAt: at, localDate: local.date, localTime: local.time, completed: true }); setNow(at); setFeedback({ kind: "status", message: `已记录${CATEGORY_LABELS[itemCategory]}（${local.time}）${itemCategory === "feeding" ? "，点今日列表里的编辑可补奶量和左右侧" : itemCategory === "diaper" ? "，点今日列表里的编辑可补尿布类型" : ""}。` }); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } finally { setQuickLogging(null); } };
+  const deleteEvent = async (id: string) => { try { await service.deleteEvent(id); setFeedback({ kind: "status", message: "护理事项已删除。" }); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } };
+  const beginEdit = (item: SnapshotCareEvent) => { setEditingEventId(item.id); setSelectedDate(item.localDate); setCategory(item.category); setEventTime(item.localTime); setNote(item.note ?? ""); setFeedingMethod(item.feedingMethod ?? ""); setSide(item.side ?? ""); setAmountMl(item.amountMl != null ? String(item.amountMl) : ""); setDurationMinutes(item.durationMinutes != null ? String(item.durationMinutes) : ""); setDiaperKind(item.diaperKind ?? ""); setShowDayDetail(false); };
+  const submitEdit = async (event: FormEvent) => { event.preventDefault(); if (!editingEventId) return; try { await service.updateEvent(editingEventId, { category, localDate: selectedDate, localTime: eventTime, note: note || null, ...structuredInput() }); setEditingEventId(null); setShowDayDetail(true); setFeedback({ kind: "status", message: "护理事项已更新。" }); } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); } };
+  const modal = (title: string, close: () => void, content: ReactNode) => <div className="sheet-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}><section className="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div className="sheet-header"><h2 id="sheet-title">{title}</h2><button className="icon-button" type="button" aria-label="关闭" onClick={close}>×</button></div>{content}</section></div>;
 
-export function BabyCareScreen({ service }: { service: BabyCareService }) {
-  const snapshot = useBabyCare(service);
-  const baby = snapshot.babies.find((item) => item.archivedAt === null);
-  const [selectedDate, setSelectedDate] = useState(() => today(snapshot.settings.timeZone));
-  const [feedback, setFeedback] = useState<{ kind: "status" | "error"; message: string } | null>(null);
-  const [showBabyForm, setShowBabyForm] = useState(!baby);
-  const [name, setName] = useState("");
-  const [birthDate, setBirthDate] = useState(() => today(snapshot.settings.timeZone));
-  const [category, setCategory] = useState<CareEventCategory>("feeding");
-  const [eventTime, setEventTime] = useState("08:00");
-  const [note, setNote] = useState("");
-  const [reminder, setReminder] = useState(false);
-
-  const events = useMemo(() => snapshot.events
-    .filter((event) => event.babyId === baby?.id && event.localDate === selectedDate && event.deletedAt === null)
-    .sort((left, right) => left.localTime.localeCompare(right.localTime)), [snapshot.events, baby?.id, selectedDate]);
-
-  const submitBaby = async (event: FormEvent) => {
-    event.preventDefault();
-    try {
-      await service.addBaby({ displayName: name, birthDate, birthTime: null, timeZone: snapshot.settings.timeZone });
-      setName(""); setShowBabyForm(false); setFeedback({ kind: "status", message: "宝宝资料已保存。" });
-    } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); }
-  };
-
-  const submitEvent = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!baby) { setFeedback({ kind: "error", message: "请先添加宝宝资料。" }); return; }
-    try {
-      const created = await service.addEvent({ babyId: baby.id, category, localDate: selectedDate, localTime: eventTime, note: note || null });
-      if (reminder) {
-        const allowed = await requestAlarmPermission();
-        if (!allowed) throw new Error("请允许通知权限后再设置提醒");
-        await service.addReminder({ eventId: created.id, triggerAt: created.startsAt });
-      }
-      setNote(""); setReminder(false); setFeedback({ kind: "status", message: reminder ? "护理事项和提醒已保存。" : "护理事项已保存。" });
-    } catch (error) { setFeedback({ kind: "error", message: errorText(error) }); }
-  };
-
-  const toggleCompleted = async (id: string, completed: boolean) => {
-    try { await service.updateEvent(id, { completed: !completed }); setFeedback({ kind: "status", message: !completed ? "已标记完成。" : "已恢复未完成。" }); }
-    catch (error) { setFeedback({ kind: "error", message: errorText(error) }); }
-  };
-
-  const deleteEvent = async (id: string) => {
-    try { await service.deleteEvent(id); setFeedback({ kind: "status", message: "护理事项已删除。" }); }
-    catch (error) { setFeedback({ kind: "error", message: errorText(error) }); }
-  };
-
-  return (
-    <main className="app-shell baby-care-shell">
-      <header className="app-header">
-        <div><p className="eyebrow">家庭护理 · 离线优先</p><h1>宝宝日历</h1><p className="header-copy">记录喂养、睡眠和每一个安心时刻。</p></div>
-        <span className="connection-pill"><span className="connection-dot" aria-hidden="true" />本地保存</span>
-      </header>
-      {feedback && <p className={`feedback ${feedback.kind}`} role={feedback.kind === "error" ? "alert" : "status"}>{feedback.message}</p>}
-      {!baby || showBabyForm ? (
-        <section className="baby-card" aria-labelledby="baby-profile-title">
-          <div className="section-heading"><div><p className="eyebrow">第一步</p><h2 id="baby-profile-title">添加宝宝资料</h2></div></div>
-          <form className="baby-form" onSubmit={submitBaby}>
-            <label className="form-field"><span>宝宝昵称</span><input required value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：小豆包" /></label>
-            <label className="form-field"><span>出生日期</span><input required type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} /></label>
-            <button className="button button-primary" type="submit">保存资料</button>
-          </form>
-        </section>
-      ) : (
-        <section className="baby-card baby-summary"><div><p className="eyebrow">当前宝宝</p><h2>{baby.displayName}</h2><p className="header-copy">出生于 {baby.birthDate}</p></div><button className="button button-secondary" type="button" onClick={() => setShowBabyForm(true)}>编辑资料</button></section>
-      )}
-      {baby && <>
-        <section className="baby-card calendar-toolbar" aria-label="选择日期">
-          <label className="form-field"><span>查看日期</span><input type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} /></label>
-          <button className="button button-secondary" type="button" onClick={() => setSelectedDate(today(snapshot.settings.timeZone))}>回到今天</button>
-        </section>
-        <section className="baby-card" aria-labelledby="new-care-title">
-          <div className="section-heading"><div><p className="eyebrow">快速记录</p><h2 id="new-care-title">添加护理事项</h2></div></div>
-          <form className="baby-form" onSubmit={submitEvent}>
-            <div className="form-grid"><label className="form-field"><span>类型</span><select value={category} onChange={(event) => setCategory(event.target.value as CareEventCategory)}>{categories.map((item) => <option key={item} value={item}>{CATEGORY_LABELS[item]}</option>)}</select></label><label className="form-field"><span>时间</span><input required type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)} /></label></div>
-            <label className="form-field"><span>备注（可选）</span><textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如：奶量 120 ml" rows={2} /></label>
-            <label className="voice-consent"><input type="checkbox" checked={reminder} onChange={(event) => setReminder(event.target.checked)} /><span>在事项时间提醒我（需要通知权限）</span></label>
-            <button className="button button-primary" type="submit">保存护理事项</button>
-          </form>
-        </section>
-        <section className="baby-card" aria-labelledby="day-events-title"><div className="section-heading"><div><p className="eyebrow">{selectedDate}</p><h2 id="day-events-title">今日安排</h2></div><span className="event-count">{events.length} 项</span></div>
-          {events.length === 0 ? <p className="empty-state">这一天还没有记录，添加第一项护理事项吧。</p> : <ul className="care-event-list">{events.map((item) => <li className={`care-event ${item.completed ? "is-complete" : ""}`} key={item.id}><div className="care-event-time">{item.localTime}</div><div className="care-event-main"><strong>{CATEGORY_LABELS[item.category]}</strong>{item.note && <span>{item.note}</span>}</div><button className="button button-small" type="button" onClick={() => void toggleCompleted(item.id, item.completed)}>{item.completed ? "恢复" : "完成"}</button><button className="button button-small button-danger" type="button" onClick={() => void deleteEvent(item.id)}>删除</button></li>)}</ul>}
-        </section>
-      </>}
-    </main>
-  );
+  return <main className="app-shell baby-care-shell focused-shell">
+    <header className="focused-header"><div><p className="eyebrow">家庭护理 · 离线优先</p><h1>宝宝日历</h1></div><div className="header-status"><span className="connection-dot" aria-hidden="true" />{syncLabel}</div></header>
+    {baby && <div className="compact-status"><span><strong>{baby.displayName}</strong> · {selectedDate}</span><span>{events.length} 项安排</span></div>}
+    {feedback && <p className={`feedback ${feedback.kind}`} role={feedback.kind === "error" ? "alert" : "status"} aria-live="polite">{feedback.message}</p>}
+    {!baby ? <section className="empty-onboarding"><h2>先添加宝宝资料</h2><p>建立宝宝档案后，就可以开始记录护理安排。</p><button className="button button-primary" type="button" onClick={openBabyForm}>添加宝宝资料</button></section> : <>
+      {activeView === "today" && <section className="focused-view today-view" aria-labelledby="today-title"><div className="view-heading"><div><p className="eyebrow">照护交接</p><h2 id="today-title">今天 · {currentToday}</h2></div></div><div className="calendar-stats"><span><strong>{handoff.todayTotal}</strong> 今日安排</span><span><strong>{handoff.todayCompleted}</strong> 已完成</span><span><strong>{handoff.next ? handoff.next.localTime : "—"}</strong> {handoff.next ? `下一项 ${CATEGORY_LABELS[handoff.next.category]}` : "暂无下一项"}</span></div>{handoff.todayFeedingCount > 0 && <p className="muted-copy today-feeding-summary">今日喂养 {handoff.todayFeedingCount} 次{handoff.todayFeedingMl > 0 ? ` · 已记录奶量共 ${handoff.todayFeedingMl} ml` : ""}</p>}<div className="handoff-grid">{QUICK_LOG_CATEGORIES.map((itemCategory) => { const latest = handoff.latest[itemCategory]; return <div className="handoff-card" key={itemCategory}><span className="handoff-label">上次{CATEGORY_LABELS[itemCategory]}</span>{latest ? <><strong>{latest.localTime}</strong><span>{formatElapsed(latest.startsAt, now)}{formatCareDetail(latest) ? ` · ${formatCareDetail(latest)}` : ""}{latest.note ? ` · ${latest.note}` : ""}</span></> : <><strong>—</strong><span>还没有记录</span></>}</div>; })}</div><h3 className="today-subtitle">现在记一笔</h3><div className="quick-log-grid">{QUICK_LOG_CATEGORIES.map((itemCategory) => <button className="quick-log-button" type="button" key={itemCategory} disabled={quickLogging !== null} onClick={() => void quickLog(itemCategory)}>{quickLogging === itemCategory ? "记录中…" : CATEGORY_LABELS[itemCategory]}</button>)}</div><h3 className="today-subtitle">今日安排</h3>{todayEvents.length ? <ul className="care-event-list today-list">{todayEvents.map((item) => <li className={`care-event ${item.completed ? "is-complete" : ""}`} key={item.id}><div className="care-event-time">{item.localTime}</div><div className="care-event-main"><strong>{CATEGORY_LABELS[item.category]}</strong>{formatCareDetail(item) || item.note ? <span>{[formatCareDetail(item), item.note].filter(Boolean).join(" · ")}</span> : <span className="muted-copy">暂无备注</span>}</div><button className="button button-small" type="button" onClick={() => beginEdit(item)}>编辑</button><button className="button button-small" type="button" onClick={() => void toggleCompleted(item.id, item.completed)}>{item.completed ? "恢复" : "完成"}</button></li>)}</ul> : <p className="empty-state">今天还没有护理安排，点上面的按钮就能记第一笔。</p>}</section>}
+      {activeView === "calendar" && <section className="focused-view" aria-labelledby="calendar-title"><div className="view-heading"><div><p className="eyebrow">月历排期</p><h2 id="calendar-title" aria-live="polite">{monthTitle(calendarMonth)}</h2></div><div className="calendar-actions"><button className="button button-ghost" type="button" aria-label="上一个月" onClick={() => changeMonth(-1)}>‹</button><button className="button button-ghost" type="button" onClick={goToToday}>今天</button><button className="button button-ghost" type="button" aria-label="下一个月" onClick={() => changeMonth(1)}>›</button></div></div><div className="calendar-stats"><span><strong>{monthStats.total}</strong> 安排</span><span><strong>{monthStats.activeDays}</strong> 记录日</span><span><strong>{monthStats.completed}</strong> 已完成</span></div><div className="calendar-grid" role="grid" aria-label={`${monthTitle(calendarMonth)}月历`}><div className="calendar-weekdays" role="row">{WEEKDAY_LABELS.map((label) => <div className="calendar-weekday" role="columnheader" key={label}>{label}</div>)}</div><div className="calendar-days">{Array.from({ length: Math.ceil(calendarDays.length / 7) }, (_, weekIndex) => <div className="calendar-week" role="row" key={weekIndex}>{calendarDays.slice(weekIndex * 7, weekIndex * 7 + 7).map(({ date, inMonth }) => { const dayEvents = eventsByDate.get(date) ?? []; const isToday = date === currentToday; const isSelected = date === selectedDate; return <div role="gridcell" aria-selected={isSelected} key={date}><button className={`calendar-day ${inMonth ? "" : "is-outside"} ${isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}`} type="button" data-date={date} aria-current={isToday ? "date" : undefined} aria-pressed={isSelected} aria-label={announceDate(date, dayEvents.length, isToday, isSelected)} onClick={() => chooseDate(date)}>{Number(date.slice(-2))}<span className="calendar-day-events" aria-hidden="true">{dayEvents.slice(0, MAX_EVENT_TAGS).map((item) => <span className="calendar-event-tag" key={item.id}>{item.localTime} {CATEGORY_LABELS[item.category]}</span>)}</span></button></div>; })}</div>)}</div></div><button className="day-preview" type="button" onClick={() => setShowDayDetail(true)}><span><strong>{selectedDate}</strong><br />查看当天安排</span><span aria-hidden="true">›</span></button></section>}
+      {activeView === "add" && <section className="focused-view add-view" aria-labelledby="new-care-title"><div className="view-heading"><div><p className="eyebrow">快速记录</p><h2 id="new-care-title">添加护理事项</h2></div></div><form className="baby-form" onSubmit={submitEvent}><label className="form-field"><span>日期</span><input required type="date" value={selectedDate} onChange={(event) => { try { assertLocalDate(event.target.value); setSelectedDate(event.target.value); } catch { setFeedback({ kind: "error", message: "请选择有效日期。" }); } }} /></label><div className="form-grid"><label className="form-field"><span>类型</span><select value={category} onChange={(event) => setCategory(event.target.value as CareEventCategory)}>{categories.map((item) => <option key={item} value={item}>{CATEGORY_LABELS[item]}</option>)}</select></label><label className="form-field"><span>时间</span><input required type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)} /></label></div>{structuredFields()}<label className="form-field"><span>备注（可选）</span><textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如：喂奶后状态良好" rows={3} /></label><label className="voice-consent"><input type="checkbox" checked={reminder} onChange={(event) => setReminder(event.target.checked)} /><span>在事项时间提醒我（需要通知权限）</span></label><button className="button button-primary" type="submit">保存护理事项</button></form></section>}
+      {activeView === "trends" && <section className="focused-view trends-view" aria-labelledby="trends-title"><div className="view-heading"><div><p className="eyebrow">趋势统计</p><h2 id="trends-title">近 {trendDays} 天</h2></div><div className="trend-range" role="group" aria-label="统计范围">{([7, 14, 30] as const).map((days) => <button key={days} className={trendDays === days ? "active" : ""} type="button" aria-pressed={trendDays === days} onClick={() => setTrendDays(days)}>{days}天</button>)}</div></div>{trends.activeDays === 0 ? <p className="empty-state">这段时间还没有记录，先在“今天”里记几笔，趋势就会出现在这里。</p> : <><div className="handoff-grid"><div className="handoff-card"><span className="handoff-label">日均喂养</span><strong>{trends.avgFeedingCount.toFixed(1)} 次</strong><span>{formatChange(trends.change.feedingCount)}</span></div><div className="handoff-card"><span className="handoff-label">日均奶量（已记录）</span><strong>{Math.round(trends.avgFeedingMl)} ml</strong><span>{formatChange(trends.change.feedingMl)}</span></div><div className="handoff-card"><span className="handoff-label">日均睡眠（已记录时长）</span><strong>{formatHours(trends.avgSleepMinutes)}</strong><span>{formatChange(trends.change.sleepMinutes)}</span></div><div className="handoff-card"><span className="handoff-label">日均换尿布</span><strong>{trends.avgDiaperCount.toFixed(1)} 次</strong><span>{formatChange(trends.change.diaperCount)}</span></div></div><TrendChart title="喂养次数" values={trends.days.map((day) => ({ date: day.date, value: day.feedingCount }))} format={(value) => `${value}`} />{trends.feedingMl > 0 ? <TrendChart title="奶量（ml）" values={trends.days.map((day) => ({ date: day.date, value: day.feedingMl }))} format={(value) => `${value}`} /> : <p className="muted-copy">还没有记录过奶量，在喂养记录里填上奶瓶的 ml 数，这里会出现奶量趋势。</p>}<TrendChart title="睡眠时长" values={trends.days.map((day) => ({ date: day.date, value: day.sleepMinutes }))} format={formatHours} /><TrendChart title="换尿布次数" values={trends.days.map((day) => ({ date: day.date, value: day.diaperCount }))} format={(value) => `${value}`} /><p className="muted-copy">统计只包含已经发生的记录，未来的安排不计入；奶量和睡眠时长只统计填写了数值的记录。</p></>}</section>}
+      {activeView === "more" && <section className="focused-view more-view" aria-labelledby="more-title"><div className="view-heading"><div><p className="eyebrow">更多设置</p><h2 id="more-title">管理与排期</h2></div></div><button className="action-card" type="button" onClick={openBabyForm}><span><strong>宝宝资料</strong><small>{baby.displayName} · 出生于 {baby.birthDate}</small></span><span>›</span></button><button className="action-card" type="button" onClick={() => setShowCopyForm(true)}><span><strong>批量复制日程</strong><small>将一个日期的安排复制到目标日期范围</small></span><span>›</span></button><div className="more-note">已有安排会保留，不会被覆盖；提醒会重新创建并要求通知权限。</div></section>}
+    </>}
+    <nav className="bottom-nav" aria-label="主要视图"><button className={activeView === "today" ? "active" : ""} type="button" aria-current={activeView === "today" ? "page" : undefined} onClick={() => setActiveView("today")}>今天</button><button className={activeView === "calendar" ? "active" : ""} type="button" aria-current={activeView === "calendar" ? "page" : undefined} onClick={() => setActiveView("calendar")}>月历</button><button className={activeView === "add" ? "active" : ""} type="button" aria-current={activeView === "add" ? "page" : undefined} onClick={() => setActiveView("add")}>添加</button><button className={activeView === "trends" ? "active" : ""} type="button" aria-current={activeView === "trends" ? "page" : undefined} onClick={() => setActiveView("trends")}>趋势</button><button className={activeView === "more" ? "active" : ""} type="button" aria-current={activeView === "more" ? "page" : undefined} onClick={() => setActiveView("more")}>更多</button></nav>
+    {showBabyForm && modal(baby ? "编辑宝宝资料" : "添加宝宝资料", () => { if (baby) setShowBabyForm(false); }, <form className="baby-form" onSubmit={submitBaby}><label className="form-field"><span>宝宝昵称</span><input required autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="例如：小豆包" /></label><label className="form-field"><span>出生日期</span><input required type="date" value={birthDate} onChange={(event) => setBirthDate(event.target.value)} /></label><button className="button button-primary" type="submit">保存资料</button></form>)}
+    {showCopyForm && modal("批量复制护理安排", () => setShowCopyForm(false), <form className="baby-form" onSubmit={submitCopy}><p className="muted-copy">来源日期会跳过，已有安排会保留且不会被覆盖。</p><label className="form-field"><span>来源日期</span><input required type="date" value={copySourceDate} onChange={(event) => setCopySourceDate(event.target.value)} /></label><div className="form-grid"><label className="form-field"><span>目标起始日期</span><input required type="date" value={copyStartDate} onChange={(event) => setCopyStartDate(event.target.value)} /></label><label className="form-field"><span>目标结束日期</span><input required type="date" value={copyEndDate} onChange={(event) => setCopyEndDate(event.target.value)} /></label></div><button className="button button-primary" type="submit" disabled={isCopying}>{isCopying ? "正在复制…" : "提交批量复制"}</button></form>)}
+    {editingEventId && baby && modal("编辑护理事项", () => setEditingEventId(null), <form className="baby-form" onSubmit={submitEdit}><label className="form-field"><span>日期</span><input required type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} /></label><div className="form-grid"><label className="form-field"><span>类型</span><select value={category} onChange={(event) => setCategory(event.target.value as CareEventCategory)}>{categories.map((item) => <option key={item} value={item}>{CATEGORY_LABELS[item]}</option>)}</select></label><label className="form-field"><span>时间</span><input required type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)} /></label></div>{structuredFields()}<label className="form-field"><span>备注（可选）</span><textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如：喂奶后状态良好" rows={3} /><small>备注会显示在当天安排中。</small></label><button className="button button-primary" type="submit">保存修改</button></form>)}
+     {showDayDetail && baby && modal(`${selectedDate} · 当天安排`, () => setShowDayDetail(false), events.length ? <ul className="care-event-list">{events.map((item) => <li className={`care-event ${item.completed ? "is-complete" : ""}`} key={item.id}><div className="care-event-time">{item.localTime}</div><div className="care-event-main"><strong>{CATEGORY_LABELS[item.category]}</strong>{formatCareDetail(item) ? <span>{formatCareDetail(item)}</span> : null}{item.note ? <span><b>备注：</b>{item.note}</span> : formatCareDetail(item) ? null : <span className="muted-copy">暂无备注</span>}</div><button className="button button-small" type="button" onClick={() => beginEdit(item)}>编辑</button><button className="button button-small" type="button" onClick={() => void toggleCompleted(item.id, item.completed)}>{item.completed ? "恢复" : "完成"}</button><button className="button button-small button-danger" type="button" onClick={() => void deleteEvent(item.id)}>删除</button></li>)}</ul> : <p className="empty-state">这一天还没有护理安排。</p>)}
+  </main>;
 }

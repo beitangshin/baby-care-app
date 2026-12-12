@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "node scripts/dev.mjs",
+    "dev:data": "node scripts/baby-care-data-server.mjs",
+    "migrate:render": "node scripts/migrate-local-to-render.mjs",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run"
   },
@@ -13,6 +15,7 @@
     "react-dom": "18.3.1"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@types/react": "18.3.18",
     "@types/react-dom": "18.3.5",
     "typescript": "5.6.3",

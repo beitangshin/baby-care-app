@@ -1,5 +1,9 @@
 node_modules/
 dist/
+tools/BabyCareLauncher/bin/
+tools/BabyCareLauncher/obj/
+tools/BabyCareLauncher/publish/
+data/*.json
 *.local
 .env
 .env.*
