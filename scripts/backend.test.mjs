@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createD1Store } from "./d1-store.mjs";
+import { checkBaseRevision, formatBaseRevision } from "./sync-protocol.mjs";
 
 const snapshot = { schemaVersion: 1, revision: 2, generation: 1, babies: [], events: [], notes: [], reminders: [], settings: { timeZone: "UTC", weekStartsOn: 1, remindersEnabled: true, updatedAt: 1 } };
 const d1Response = (results = [], success = true, status = 200) => ({ ok: status < 400, status, json: async () => ({ success, result: [{ results }] }) });
@@ -26,5 +27,27 @@ describe("Cloudflare D1 store", () => {
     const request = vi.fn().mockResolvedValue(d1Response([], false, 403));
     const store = createD1Store({ accountId: "acct", databaseId: "db", apiToken: "secret", fetchImpl: request });
     await expect(store.readState()).rejects.toThrow("HTTP 403");
+  });
+});
+
+describe("sync base-revision check", () => {
+  it("accepts legacy clients without a header", () => {
+    expect(checkBaseRevision(undefined, snapshot)).toEqual({ ok: true });
+    expect(checkBaseRevision(undefined, null)).toEqual({ ok: true });
+  });
+
+  it("accepts a matching base and rejects a stale one", () => {
+    expect(formatBaseRevision(snapshot)).toBe("1:2");
+    expect(checkBaseRevision("1:2", snapshot)).toEqual({ ok: true });
+    expect(checkBaseRevision("1:1", snapshot)).toEqual({ ok: false, conflict: true, current: "1:2" });
+    expect(checkBaseRevision("none", null)).toEqual({ ok: true });
+    expect(checkBaseRevision("none", snapshot)).toEqual({ ok: false, conflict: true, current: "1:2" });
+    expect(checkBaseRevision("1:2", null)).toEqual({ ok: false, conflict: true, current: "none" });
+  });
+
+  it("rejects malformed headers", () => {
+    expect(checkBaseRevision("abc", snapshot)).toEqual({ ok: false, malformed: true });
+    expect(checkBaseRevision("1", snapshot)).toEqual({ ok: false, malformed: true });
+    expect(checkBaseRevision("-1:2", snapshot)).toEqual({ ok: false, malformed: true });
   });
 });

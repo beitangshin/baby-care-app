@@ -26,6 +26,10 @@ New-NetFirewallRule -DisplayName "Baby Care Vite 5173 LAN" -Direction Inbound -A
 
 Reminders are best-effort window timers while the app is open and visible. They are not guaranteed background notifications: timers may be delayed or stopped when the tab is backgrounded, the app is suspended, or the browser is closed, and notification permission or browser support may be unavailable.
 
+## 多设备同步 / Multi-device sync
+
+When the shared data service is in use, the app refreshes from the server every 15 seconds while visible and immediately when it returns to the foreground, so changes made on another device appear without reloading. Writes carry the revision they are based on (`X-Baby-Care-Base-Revision`); if another device saved first, the server replies `409` and the app reloads and reapplies the change on top of the fresh snapshot instead of overwriting it. Older clients that send no base revision keep last-writer-wins behavior.
+
 ## 批量复制护理安排 / Batch-copy care schedules
 
 展开“复制护理安排”，选择来源日期以及目标起始、结束日期后提交。来源日期中未删除的护理事项会复制到每个有效目标日期；来源日期本身会跳过。目标日期已有的护理安排会保留，不会被覆盖（也不会阻止新增复制项）。来源事项的提醒会一并复制，并重置为未发送状态。

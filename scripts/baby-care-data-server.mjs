@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createD1Store } from "./d1-store.mjs";
+import { BASE_REVISION_HEADER, checkBaseRevision } from "./sync-protocol.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const statePath = process.env.BABY_CARE_DATA_FILE ? resolve(process.env.BABY_CARE_DATA_FILE) : join(root, "data", "baby-care.json");
@@ -13,6 +14,10 @@ let writeQueue = Promise.resolve();
 
 // Keep the wire format aligned with migrateBabyCareSnapshot in src/domain/baby-care/storage.ts.
 const categories = new Set(["feeding", "sleep", "diaper", "medicine", "note"]);
+const feedingMethods = new Set(["breast", "bottle", "solid"]);
+const feedSides = new Set(["left", "right", "both"]);
+const diaperKinds = new Set(["wet", "dirty", "both"]);
+const optionalEnum = (value, allowed) => value === undefined || value === null || allowed.has(value);
 function validTimeZone(value) {
   if (typeof value !== "string") return false;
   try { new Intl.DateTimeFormat("en-US", { timeZone: value }).format(); return true; } catch { return false; }
@@ -33,16 +38,20 @@ function migrateBabyCareSnapshot(value) {
       categories.has(item.category) && Number.isFinite(item.startsAt) && typeof item.localDate === "string" &&
       typeof item.localTime === "string" && validTimeZone(item.timeZone) &&
       (item.durationMinutes === null || Number.isFinite(item.durationMinutes)) &&
+      optionalEnum(item.feedingMethod, feedingMethods) && optionalEnum(item.side, feedSides) &&
+      optionalEnum(item.diaperKind, diaperKinds) &&
+      (item.amountMl === undefined || item.amountMl === null ||
+        (Number.isFinite(item.amountMl) && item.amountMl > 0 && item.amountMl <= 2000)) &&
       (item.note === null || typeof item.note === "string") && typeof item.completed === "boolean" &&
       (item.recurrence === null || typeof item.recurrence === "object") &&
       (item.occurrenceId === null || typeof item.occurrenceId === "string") && Number.isFinite(item.createdAt) &&
-      Number.isFinite(item.updatedAt) && (item.deletedAt === null || Number.isFinite(item.deletedAt)))) return false;
+      Number.isFinite(item.updatedAt) && (item.deletedAt === null || Number.isFinite(item.deletedAt)))) return null;
   if (!value.notes.every((item) => item && typeof item.id === "string" && typeof item.babyId === "string" &&
       typeof item.body === "string" && item.body.trim() && Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt) &&
-      (item.deletedAt === null || Number.isFinite(item.deletedAt)))) return false;
+      (item.deletedAt === null || Number.isFinite(item.deletedAt)))) return null;
   if (!value.reminders.every((item) => item && typeof item.id === "string" && typeof item.eventId === "string" &&
       Number.isFinite(item.triggerAt) && typeof item.enabled === "boolean" &&
-      (item.deliveredAt === null || Number.isFinite(item.deliveredAt)) && Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt))) return false;
+      (item.deliveredAt === null || Number.isFinite(item.deliveredAt)) && Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt))) return null;
   return value;
 }
 
@@ -73,6 +82,12 @@ await store.initialize();
 function sendJson(response, status, body, headers = {}) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...headers });
   response.end(JSON.stringify(body));
+}
+function assertBaseRevision(request, currentSnapshot) {
+  const check = checkBaseRevision(request.headers[BASE_REVISION_HEADER], currentSnapshot);
+  if (check.ok) return;
+  if (check.malformed) throw Object.assign(new Error("Invalid base revision header"), { status: 400, publicMessage: "Invalid base revision header" });
+  throw Object.assign(new Error("Revision conflict"), { status: 409, publicMessage: "Revision conflict", current: check.current });
 }
 async function readJson(request, limit) {
   const chunks = []; let size = 0;
@@ -112,9 +127,12 @@ const server = createServer(async (request, response) => {
       catch { return sendJson(response, 503, { error: "Unable to read state" }); }
     }
     if (pathname === "/api/baby-care" && request.method === "DELETE") {
-      writeQueue = writeQueue.catch(() => undefined).then(() => store.clearState());
+      writeQueue = writeQueue.catch(() => undefined).then(async () => {
+        assertBaseRevision(request, await store.readState());
+        await store.clearState();
+      });
       try { await writeQueue; return sendJson(response, 200, null); }
-      catch { return sendJson(response, 503, { error: "Unable to clear state" }); }
+      catch (error) { return sendJson(response, error.status ?? 503, { error: error.publicMessage ?? "Unable to clear state", ...(error.current ? { current: error.current } : {}) }); }
     }
     if ((pathname === "/api/baby-care" && request.method === "PUT") || pathname === "/api/admin/import-local") {
       try {
@@ -123,12 +141,14 @@ const server = createServer(async (request, response) => {
         const importing = pathname === "/api/admin/import-local";
         if (candidate === null && (body !== null || importing)) return sendJson(response, 400, { error: "Invalid state" });
         writeQueue = writeQueue.catch(() => undefined).then(async () => {
-          if (importing && await store.readState() !== null) throw Object.assign(new Error("Remote state already exists"), { status: 409 });
+          const current = await store.readState();
+          if (importing && current !== null) throw Object.assign(new Error("Remote state already exists"), { status: 409 });
+          if (!importing) assertBaseRevision(request, current);
           await store.writeState(candidate);
         });
         await writeQueue;
         return sendJson(response, 200, importing ? { imported: true } : candidate);
-      } catch (error) { return sendJson(response, error.status ?? 503, { error: error.status === 409 ? "Remote state already exists; import refused" : error.status === 413 ? "Payload too large" : error.status === 400 ? "Invalid JSON" : "Unable to write state" }); }
+      } catch (error) { return sendJson(response, error.status ?? 503, { error: error.publicMessage ?? (error.status === 409 ? "Remote state already exists; import refused" : error.status === 413 ? "Payload too large" : error.status === 400 ? "Invalid JSON" : "Unable to write state"), ...(error.current ? { current: error.current } : {}) }); }
     }
     return sendJson(response, 405, { error: "Method not allowed" });
   }

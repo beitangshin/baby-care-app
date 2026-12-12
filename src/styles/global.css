@@ -2438,7 +2438,7 @@ button.calendar-grid__day {
 .more-view .view-heading { margin-bottom: 0.2rem; }
 .empty-onboarding { margin: 3rem 1rem; padding: 1.5rem; color: var(--focus-muted); background: var(--focus-surface); border: 1px solid var(--focus-line); border-radius: 20px; text-align: center; }
 .empty-onboarding h2 { margin-bottom: 0.6rem; }
-.bottom-nav { position: fixed; z-index: 5; bottom: max(0.75rem, env(safe-area-inset-bottom)); left: 50%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.3rem; width: min(calc(100% - 2rem), 700px); padding: 0.35rem; transform: translateX(-50%); background: #101a31f2; border: 1px solid #3a4b75; border-radius: 18px; box-shadow: 0 14px 34px rgb(0 0 0 / 42%); backdrop-filter: blur(18px); }
+.bottom-nav { position: fixed; z-index: 5; bottom: max(0.75rem, env(safe-area-inset-bottom)); left: 50%; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.3rem; width: min(calc(100% - 2rem), 700px); padding: 0.35rem; transform: translateX(-50%); background: #101a31f2; border: 1px solid #3a4b75; border-radius: 18px; box-shadow: 0 14px 34px rgb(0 0 0 / 42%); backdrop-filter: blur(18px); }
 .bottom-nav button { min-height: 2.7rem; color: var(--focus-muted); background: transparent; border: 0; border-radius: 13px; font-weight: 750; }
 .bottom-nav button.active { color: #11162a; background: var(--focus-accent-strong); }
 .sheet-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; align-items: end; padding: 1rem; background: rgb(2 5 14 / 72%); }
@@ -2452,3 +2452,35 @@ button.calendar-grid__day {
 .sheet .care-event-main span { color: var(--focus-muted); font-size: 0.82rem; }
 @media (min-width: 680px) { .focused-shell { padding-inline: 1.25rem; } .sheet-backdrop { align-items: center; } .sheet { border-radius: 22px; } }
 @media (max-width: 480px) { .focused-shell { width: calc(100% - 0.75rem); margin: 0.375rem auto; border-radius: 22px; } .focused-shell .calendar-day { min-height: 4rem; padding: 0.3rem; } .focused-shell .calendar-event-tag { font-size: 0.55rem; } .focused-shell .calendar-weekday { font-size: 0.62rem; } .sheet-backdrop { padding: 0.5rem; } .sheet { padding: 0.9rem; } .sheet .care-event { grid-template-columns: auto 1fr; } .sheet .care-event .button { grid-row: 2; } }
+
+/* Today handoff view: last-time cards and one-tap quick logging. */
+.today-subtitle { margin: 1.1rem 0 0.6rem; font-size: 0.95rem; }
+.handoff-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
+.handoff-card { display: grid; gap: 0.15rem; padding: 0.75rem 0.85rem; background: #192440; border: 1px solid #2d3c60; border-radius: 14px; }
+.handoff-card .handoff-label { color: var(--focus-muted); font-size: 0.75rem; }
+.handoff-card strong { color: var(--focus-accent-strong); font-size: 1.25rem; line-height: 1.15; }
+.handoff-card span:last-child { color: var(--focus-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.quick-log-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
+.quick-log-button { min-height: 3.4rem; padding: 0.6rem 0.25rem; color: #11162a; background: var(--focus-accent-strong); border: 0; border-radius: 14px; font-size: 1rem; font-weight: 800; }
+.quick-log-button:disabled { opacity: 0.55; }
+.today-list { display: grid; gap: 0.6rem; padding: 0; list-style: none; }
+.today-list .care-event { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.55rem; padding: 0.7rem; color: var(--focus-text); background: #1b2745; border: 1px solid #34466e; border-radius: 12px; }
+.today-list .care-event-main { display: grid; gap: 0.2rem; }
+.today-list .care-event-main span { color: var(--focus-muted); font-size: 0.82rem; }
+@media (max-width: 480px) { .quick-log-grid { grid-template-columns: repeat(2, 1fr); } .quick-log-button { min-height: 3.8rem; } }
+.today-feeding-summary { margin: 0 0 0.7rem; font-size: 0.85rem; }
+.today-list .care-event { grid-template-columns: auto 1fr auto auto; }
+
+/* Trend charts: dependency-free bars with value and date labels. */
+.trend-range { display: flex; gap: 0.25rem; padding: 0.25rem; background: #101a31; border: 1px solid #3a4b75; border-radius: 12px; }
+.trend-range button { padding: 0.4rem 0.65rem; color: var(--focus-muted); background: transparent; border: 0; border-radius: 9px; font-weight: 750; }
+.trend-range button.active { color: #11162a; background: var(--focus-accent-strong); }
+.trend-chart { margin-top: 0.4rem; }
+.trend-bars { display: flex; align-items: stretch; gap: 0.35rem; height: 9.5rem; padding: 0.7rem 0.6rem 0.5rem; background: #192440; border: 1px solid #2d3c60; border-radius: 14px; }
+.trend-bar-column { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 0.3rem; min-width: 0; }
+.trend-bar-value { color: var(--focus-accent-strong); font-size: 0.68rem; font-weight: 750; white-space: nowrap; }
+.trend-bar-track { display: flex; flex: 1; align-items: flex-end; width: min(100%, 2rem); }
+.trend-bar { width: 100%; min-height: 0; background: linear-gradient(180deg, var(--focus-accent-strong), var(--focus-accent)); border-radius: 6px 6px 2px 2px; }
+.trend-bar-date { height: 0.9rem; color: var(--focus-muted); font-size: 0.62rem; white-space: nowrap; }
+.trend-bars.is-dense { gap: 0.12rem; }
+.trend-bars.is-dense .trend-bar-value { display: none; }
