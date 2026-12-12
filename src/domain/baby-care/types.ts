@@ -3,6 +3,15 @@ export const BABY_CARE_SCHEMA_VERSION = 1 as const;
 export const CARE_EVENT_CATEGORIES = ["feeding", "sleep", "diaper", "medicine", "note"] as const;
 export type CareEventCategory = (typeof CARE_EVENT_CATEGORIES)[number];
 
+export const FEEDING_METHODS = ["breast", "bottle", "solid"] as const;
+export type FeedingMethod = (typeof FEEDING_METHODS)[number];
+
+export const FEED_SIDES = ["left", "right", "both"] as const;
+export type FeedSide = (typeof FEED_SIDES)[number];
+
+export const DIAPER_KINDS = ["wet", "dirty", "both"] as const;
+export type DiaperKind = (typeof DIAPER_KINDS)[number];
+
 export type RecurrenceFrequency = "daily" | "weekly";
 
 export interface RecurrenceRule {
@@ -34,6 +43,11 @@ export interface CareEvent {
   localTime: string;
   timeZone: string;
   durationMinutes: number | null;
+  /** Structured feeding details; null when not recorded or not applicable. */
+  feedingMethod: FeedingMethod | null;
+  side: FeedSide | null;
+  amountMl: number | null;
+  diaperKind: DiaperKind | null;
   note: string | null;
   completed: boolean;
   recurrence: RecurrenceRule | null;
@@ -105,6 +119,10 @@ export interface NewCareEvent {
   localTime?: string;
   timeZone?: string;
   durationMinutes?: number | null;
+  feedingMethod?: FeedingMethod | null;
+  side?: FeedSide | null;
+  amountMl?: number | null;
+  diaperKind?: DiaperKind | null;
   note?: string | null;
   completed?: boolean;
   recurrence?: RecurrenceRule | null;

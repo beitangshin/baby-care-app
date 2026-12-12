@@ -2,6 +2,7 @@ import { assertBabyProfile, assertCareEvent, assertRecurrence } from "./validati
 import { assertLocalDate, epochToLocal, localDateTimeToEpoch } from "./time";
 import { buildReport } from "./reports";
 import { migrateBabyCareSnapshot } from "./storage";
+import { isRevisionConflict } from "./remoteStorage";
 import type {
   AlarmHooks, BabyCareReport, BabyCareRepository, BabyCareSettings, BabyCareSnapshot,
   BabyProfile, BabyProfileUpdate, BabyCareSnapshotView, CareEvent, CareEventUpdate, CareNote,
@@ -85,6 +86,49 @@ export class BabyCareService {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Reload the snapshot from the repository (e.g. another device wrote).
+   * Serialized with writes through the same queue, so it can never
+   * overwrite a change that is still being saved. Returns true when the
+   * visible snapshot changed.
+   */
+  async refresh(): Promise<boolean> {
+    return this.enqueue(async () => {
+      await this.readyPromise;
+      return this.refreshLocked();
+    });
+  }
+
+  private async refreshLocked(): Promise<boolean> {
+    const loaded = migrateBabyCareSnapshot(await this.repository.load());
+    if (loaded === null) {
+      if (this.snapshot.babies.length === 0 && this.snapshot.events.length === 0) return false;
+      const empty = this.emptySnapshot();
+      empty.generation = this.snapshot.generation + 1;
+      this.setSnapshot(empty);
+    } else {
+      if (loaded.generation === this.snapshot.generation && loaded.revision <= this.snapshot.revision) return false;
+      this.setSnapshot(loaded);
+    }
+    for (const listener of this.listeners) listener(this.getSnapshot());
+    return true;
+  }
+
+  /**
+   * Run a write; if another device saved first (revision conflict),
+   * reload their snapshot and reapply this change on top of it once,
+   * instead of silently overwriting their work.
+   */
+  private async withConflictRetry<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!isRevisionConflict(error)) throw error;
+      await this.refreshLocked();
+      return operation();
+    }
+  }
+
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.writeQueue.then(operation, operation);
     this.writeQueue = run.then(() => undefined, () => undefined);
@@ -105,10 +149,12 @@ export class BabyCareService {
   private async mutate<T>(builder: (next: BabyCareSnapshot, now: number) => { value: T; entity: OutboxEntry["entity"]; entityId: string; operation?: OutboxEntry["operation"]; payload: unknown }): Promise<T> {
     return this.enqueue(async () => {
       await this.readyPromise;
-      const next = clone(this.snapshot);
-      const built = builder(next, this.clock());
-      await this.commit(next, built.entity, built.entityId, built.operation ?? "upsert", built.payload);
-      return built.value;
+      return this.withConflictRetry(async () => {
+        const next = clone(this.snapshot);
+        const built = builder(next, this.clock());
+        await this.commit(next, built.entity, built.entityId, built.operation ?? "upsert", built.payload);
+        return built.value;
+      });
     });
   }
 
@@ -149,6 +195,7 @@ export class BabyCareService {
   async copySchedule(input: CopyCareScheduleInput): Promise<CareEvent[]> {
     return this.enqueue(async () => {
       await this.readyPromise;
+      return this.withConflictRetry(async () => {
       const babyId = typeof input?.babyId === "string" ? input.babyId.trim() : "";
       const sourceDate = normalizeLocalDate(input?.sourceDate);
       const targetDates = Array.isArray(input?.targetDates)
@@ -174,7 +221,12 @@ export class BabyCareService {
             event.localDate === targetDate &&
             event.category === source.category &&
             event.localTime === source.localTime &&
-            event.note === source.note,
+            event.note === source.note &&
+            event.durationMinutes === source.durationMinutes &&
+            event.feedingMethod === source.feedingMethod &&
+            event.side === source.side &&
+            event.amountMl === source.amountMl &&
+            event.diaperKind === source.diaperKind,
           );
           if (alreadyPresent) continue;
 
@@ -229,6 +281,7 @@ export class BabyCareService {
       this.setSnapshot(next);
       for (const listener of this.listeners) listener(this.getSnapshot());
       return clone(copiedEvents);
+      });
     });
   }
 
@@ -243,7 +296,10 @@ export class BabyCareService {
       const startsAt = input.startsAt ?? localDateTimeToEpoch(localDate, localTime, timeZone);
       const event: CareEvent = {
         id: this.idFactory(), babyId: input.babyId, category: input.category, startsAt, localDate, localTime, timeZone,
-        durationMinutes: input.durationMinutes ?? null, note: input.note?.trim() || null, completed: input.completed ?? false,
+        durationMinutes: input.durationMinutes ?? null,
+        feedingMethod: input.feedingMethod ?? null, side: input.side ?? null,
+        amountMl: input.amountMl ?? null, diaperKind: input.diaperKind ?? null,
+        note: input.note?.trim() || null, completed: input.completed ?? false,
         recurrence: input.recurrence ?? null, occurrenceId: null, createdAt: now, updatedAt: now, deletedAt: null,
       };
       assertRecurrence(event.recurrence); next.events.push(event);
@@ -257,6 +313,12 @@ export class BabyCareService {
       const event = next.events.find((item) => item.id === id); if (!event || event.deletedAt !== null) throw new Error("事件不存在");
       const previousStartsAt = event.startsAt;
       const candidate = { ...event, ...update };
+      if (update.category && update.category !== event.category) {
+        if (update.feedingMethod === undefined) candidate.feedingMethod = null;
+        if (update.side === undefined) candidate.side = null;
+        if (update.amountMl === undefined) candidate.amountMl = null;
+        if (update.diaperKind === undefined) candidate.diaperKind = null;
+      }
       assertCareEvent(candidate);
       if (update.localDate || update.localTime || update.timeZone) {
         const zone = candidate.timeZone;
@@ -353,5 +415,16 @@ export class BabyCareService {
   report(babyId: string, from: number, to: number): BabyCareReport { return buildReport(babyId, clone(this.snapshot.events), from, to); }
   async listOutbox(): Promise<OutboxEntry[]> { return this.repository.listOutbox ? this.repository.listOutbox() : []; }
   async acknowledgeOutbox(ids: string[]): Promise<void> { if (this.repository.acknowledgeOutbox) await this.repository.acknowledgeOutbox(ids); }
-  async clear(): Promise<void> { await this.enqueue(async () => { await this.readyPromise; await this.repository.clear(); this.setSnapshot(this.emptySnapshot()); for (const listener of this.listeners) listener(this.getSnapshot()); }); }
+  async clear(): Promise<void> {
+    await this.enqueue(async () => {
+      await this.readyPromise;
+      await this.withConflictRetry(async () => {
+        await this.repository.clear();
+        const empty = this.emptySnapshot();
+        empty.generation = this.snapshot.generation + 1;
+        this.setSnapshot(empty);
+        for (const listener of this.listeners) listener(this.getSnapshot());
+      });
+    });
+  }
 }

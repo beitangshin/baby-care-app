@@ -1,5 +1,5 @@
 import type { CareEventCategory, NewBabyProfile, NewCareEvent, RecurrenceRule } from "./types";
-import { CARE_EVENT_CATEGORIES } from "./types";
+import { CARE_EVENT_CATEGORIES, DIAPER_KINDS, FEED_SIDES, FEEDING_METHODS } from "./types";
 
 export function assertBabyProfile(input: NewBabyProfile): void {
   if (!input.displayName.trim()) throw new Error("宝宝姓名不能为空");
@@ -30,8 +30,24 @@ export function assertCareEvent(input: NewCareEvent): void {
   if (!input.babyId.trim()) throw new Error("宝宝 ID 不能为空");
   if (!(CARE_EVENT_CATEGORIES as readonly string[]).includes(input.category)) throw new Error("事件类型无效");
   if (input.startsAt !== undefined && !Number.isFinite(input.startsAt)) throw new Error("事件时间无效");
-  if (input.durationMinutes !== undefined && input.durationMinutes !== null && (!Number.isFinite(input.durationMinutes) || input.durationMinutes < 0)) {
+  if (input.durationMinutes !== undefined && input.durationMinutes !== null && (!Number.isFinite(input.durationMinutes) || input.durationMinutes < 0 || input.durationMinutes > 24 * 60)) {
     throw new Error("持续时间无效");
+  }
+  if (input.feedingMethod !== undefined && input.feedingMethod !== null) {
+    if (!(FEEDING_METHODS as readonly string[]).includes(input.feedingMethod)) throw new Error("喂养方式无效");
+    if (input.category !== "feeding") throw new Error("喂养方式只能用于喂养记录");
+  }
+  if (input.side !== undefined && input.side !== null) {
+    if (!(FEED_SIDES as readonly string[]).includes(input.side)) throw new Error("左右侧无效");
+    if (input.category !== "feeding") throw new Error("左右侧只能用于喂养记录");
+  }
+  if (input.amountMl !== undefined && input.amountMl !== null) {
+    if (!Number.isFinite(input.amountMl) || input.amountMl <= 0 || input.amountMl > 2000) throw new Error("奶量无效");
+    if (input.category !== "feeding") throw new Error("奶量只能用于喂养记录");
+  }
+  if (input.diaperKind !== undefined && input.diaperKind !== null) {
+    if (!(DIAPER_KINDS as readonly string[]).includes(input.diaperKind)) throw new Error("尿布类型无效");
+    if (input.category !== "diaper") throw new Error("尿布类型只能用于换尿布记录");
   }
   if (input.localDate !== undefined) assertLocalDateValue(input.localDate, "事件日期格式无效");
   if (input.localTime !== undefined) assertLocalTimeValue(input.localTime, "事件时间格式无效");

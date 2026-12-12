@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import { BabyCareService } from "./service";
+import { MemoryBabyCareRepository, migrateBabyCareSnapshot } from "./storage";
+
+async function makeService() {
+  let nextId = 0;
+  const service = new BabyCareService(new MemoryBabyCareRepository(), {
+    idFactory: () => `id-${++nextId}`,
+    clock: () => 1_700_000_000_000,
+  });
+  await service.ready();
+  const baby = await service.addBaby({
+    displayName: "小宝",
+    birthDate: "2026-01-02",
+    birthTime: null,
+    timeZone: "UTC",
+  });
+  return { service, baby };
+}
+
+describe("structured care records", () => {
+  it("stores feeding method, side, amount, duration and diaper kind", async () => {
+    const { service, baby } = await makeService();
+    const bottle = await service.addEvent({
+      babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "08:00",
+      feedingMethod: "bottle", amountMl: 120, durationMinutes: 15,
+    });
+    const breast = await service.addEvent({
+      babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "11:00",
+      feedingMethod: "breast", side: "left", durationMinutes: 20,
+    });
+    const diaper = await service.addEvent({
+      babyId: baby.id, category: "diaper", localDate: "2026-01-02", localTime: "11:30",
+      diaperKind: "both",
+    });
+
+    expect(bottle).toMatchObject({ feedingMethod: "bottle", amountMl: 120, side: null, durationMinutes: 15 });
+    expect(breast).toMatchObject({ feedingMethod: "breast", side: "left", amountMl: null });
+    expect(diaper).toMatchObject({ diaperKind: "both", feedingMethod: null });
+  });
+
+  it("defaults structured fields to null for plain records", async () => {
+    const { service, baby } = await makeService();
+    const event = await service.addEvent({
+      babyId: baby.id, category: "sleep", localDate: "2026-01-02", localTime: "22:00",
+    });
+    expect(event).toMatchObject({
+      feedingMethod: null, side: null, amountMl: null, diaperKind: null, durationMinutes: null,
+    });
+  });
+
+  it("rejects structured fields on the wrong category and invalid amounts", async () => {
+    const { service, baby } = await makeService();
+    const base = { babyId: baby.id, localDate: "2026-01-02", localTime: "08:00" } as const;
+    await expect(service.addEvent({ ...base, category: "sleep", amountMl: 120 })).rejects.toThrow("奶量只能用于喂养记录");
+    await expect(service.addEvent({ ...base, category: "diaper", side: "left" })).rejects.toThrow("左右侧只能用于喂养记录");
+    await expect(service.addEvent({ ...base, category: "feeding", diaperKind: "wet" })).rejects.toThrow("尿布类型只能用于换尿布记录");
+    await expect(service.addEvent({ ...base, category: "feeding", feedingMethod: "bottle", amountMl: 0 })).rejects.toThrow("奶量无效");
+    await expect(service.addEvent({ ...base, category: "feeding", feedingMethod: "bottle", amountMl: 5000 })).rejects.toThrow("奶量无效");
+  });
+
+  it("clears structured fields when the category changes", async () => {
+    const { service, baby } = await makeService();
+    const created = await service.addEvent({
+      babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "08:00",
+      feedingMethod: "bottle", amountMl: 120,
+    });
+    const updated = await service.updateEvent(created.id, { category: "note" });
+    expect(updated).toMatchObject({ category: "note", feedingMethod: null, amountMl: null, side: null });
+  });
+
+  it("keeps structured fields when copying a schedule", async () => {
+    const { service, baby } = await makeService();
+    await service.addEvent({
+      babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "08:00",
+      feedingMethod: "bottle", amountMl: 90, durationMinutes: 10,
+    });
+    const copied = await service.copySchedule({
+      babyId: baby.id, sourceDate: "2026-01-02", targetDates: ["2026-01-03"],
+    });
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toMatchObject({ feedingMethod: "bottle", amountMl: 90, durationMinutes: 10 });
+  });
+
+  it("migrates old snapshots without structured fields", () => {
+    const migrated = migrateBabyCareSnapshot({
+      schemaVersion: 1, revision: 3, generation: 0,
+      babies: [{ id: "baby-1", displayName: "小宝", birthDate: "2026-01-02", birthTime: null, timeZone: "UTC", archivedAt: null, createdAt: 0, updatedAt: 0 }],
+      events: [{
+        id: "event-1", babyId: "baby-1", category: "feeding", startsAt: 0,
+        localDate: "2026-01-02", localTime: "08:00", timeZone: "UTC",
+        durationMinutes: null, note: "奶量 120 ml", completed: true,
+        recurrence: null, occurrenceId: null, createdAt: 0, updatedAt: 0, deletedAt: null,
+      }],
+      notes: [], reminders: [],
+      settings: { timeZone: "UTC", weekStartsOn: 1, remindersEnabled: true, updatedAt: 0 },
+    });
+    expect(migrated?.events[0]).toMatchObject({
+      feedingMethod: null, side: null, amountMl: null, diaperKind: null, note: "奶量 120 ml",
+    });
+  });
+});
