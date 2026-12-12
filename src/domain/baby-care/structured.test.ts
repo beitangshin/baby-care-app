@@ -135,3 +135,20 @@ describe("sleep wake-up time", () => {
     })).rejects.toThrow("结束时间只能用于睡眠或喂养记录");
   });
 });
+
+describe("merge duplicate babies", () => {
+  it("moves events to the target baby and archives the duplicate", async () => {
+    const { service, baby } = await makeService();
+    const duplicate = await service.addBaby({
+      displayName: "小宝", birthDate: "2026-01-02", birthTime: null, timeZone: "UTC",
+    });
+    await service.addEvent({ babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "08:00", amountMl: 100, feedingMethod: "bottle" });
+    await service.addEvent({ babyId: duplicate.id, category: "sleep", localDate: "2026-01-02", localTime: "20:00" });
+
+    const result = await service.mergeBabies(duplicate.id, baby.id);
+    expect(result.movedEvents).toBe(1);
+    expect(service.listBabies()).toHaveLength(1);
+    expect(service.listEvents(baby.id)).toHaveLength(2);
+    await expect(service.mergeBabies(baby.id, baby.id)).rejects.toThrow("不能合并到自己");
+  });
+});

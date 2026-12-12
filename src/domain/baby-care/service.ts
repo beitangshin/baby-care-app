@@ -188,6 +188,31 @@ export class BabyCareService {
   }
   deleteBaby(id: string): Promise<void> { return this.archiveBaby(id); }
 
+  /**
+   * Merge a duplicate baby profile into another: every event and note moves
+   * to the target baby, then the source profile is archived. Used to clean
+   * up duplicates created by the old edit-profile bug.
+   */
+  async mergeBabies(sourceId: string, targetId: string): Promise<{ movedEvents: number; movedNotes: number }> {
+    if (sourceId === targetId) throw new Error("不能合并到自己");
+    return this.mutate((next, now) => {
+      const source = next.babies.find((item) => item.id === sourceId && item.archivedAt === null);
+      const target = next.babies.find((item) => item.id === targetId && item.archivedAt === null);
+      if (!source || !target) throw new Error("宝宝不存在");
+      let movedEvents = 0;
+      let movedNotes = 0;
+      for (const event of next.events) {
+        if (event.babyId === sourceId) { event.babyId = targetId; event.updatedAt = now; movedEvents += 1; }
+      }
+      for (const note of next.notes) {
+        if (note.babyId === sourceId) { note.babyId = targetId; note.updatedAt = now; movedNotes += 1; }
+      }
+      source.archivedAt = now;
+      source.updatedAt = now;
+      return { value: { movedEvents, movedNotes }, entity: "baby", entityId: sourceId, operation: "delete", payload: source };
+    });
+  }
+
   listEvents(babyId?: string, includeDeleted = false): CareEvent[] {
     return this.snapshot.events.filter((event) => (!babyId || event.babyId === babyId) && (includeDeleted || event.deletedAt === null)).map(clone);
   }

@@ -2491,3 +2491,4 @@ button.calendar-grid__day {
 .baby-switcher { padding: 0.15rem 0.3rem; color: inherit; background: transparent; border: 1px solid #3a4b75; border-radius: 8px; font: inherit; font-weight: 750; }
 .baby-list { display: grid; gap: 0.5rem; }
 .action-card.is-current { outline: 2px solid var(--focus-accent-strong); }
+.baby-actions { display: flex; gap: 0.4rem; }
