@@ -13,9 +13,20 @@ createRoot(rootElement).render(
 );
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  // When a new service worker takes over an already-controlled page, reload
+  // once so the new app shell is actually shown instead of the cached one.
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("./sw.js").catch(() => {
-      // The app remains usable when service-worker registration is unavailable.
-    });
+    void navigator.serviceWorker.register("./sw.js")
+      .then((registration) => registration.update())
+      .catch(() => {
+        // The app remains usable when service-worker registration is unavailable.
+      });
   }, { once: true });
 }
