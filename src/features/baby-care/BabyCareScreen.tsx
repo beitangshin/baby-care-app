@@ -57,6 +57,19 @@ export function BabyCareScreen({ service, syncLabel = "本地保存", username, 
   const [feedingMethod, setFeedingMethod] = useState<FeedingMethod | "">(""); const [side, setSide] = useState<FeedSide | "">(""); const [amountMl, setAmountMl] = useState(""); const [durationMinutes, setDurationMinutes] = useState(""); const [endTime, setEndTime] = useState(""); const [diaperKind, setDiaperKind] = useState<DiaperKind | "">("");
   const [copySourceDate, setCopySourceDate] = useState(selectedDate); const [copyStartDate, setCopyStartDate] = useState(selectedDate); const [copyEndDate, setCopyEndDate] = useState(selectedDate); const [isCopying, setIsCopying] = useState(false);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 60_000); return () => window.clearInterval(timer); }, []);
+  const sheetOpen = showBabyForm || showCopyForm || showDayDetail || showDeleteAccount || editingEventId !== null;
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const { documentElement, body } = document;
+    const previousHtmlOverflow = documentElement.style.overflow;
+    const previousBodyOverflow = body.style.overflow;
+    documentElement.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    return () => {
+      documentElement.style.overflow = previousHtmlOverflow;
+      body.style.overflow = previousBodyOverflow;
+    };
+  }, [sheetOpen]);
   const babyEvents = useMemo(() => snapshot.events.filter((event) => event.babyId === baby?.id && event.deletedAt === null), [snapshot.events, baby?.id]);
   const eventsByDate = useMemo(() => { const grouped = new Map<string, SnapshotCareEvent[]>(); for (const event of babyEvents) grouped.set(event.localDate, [...(grouped.get(event.localDate) ?? []), event]); for (const value of grouped.values()) value.sort((a, b) => a.localTime.localeCompare(b.localTime)); return grouped; }, [babyEvents]);
   const events = useMemo(() => [...(eventsByDate.get(selectedDate) ?? [])].sort((a, b) => a.localTime.localeCompare(b.localTime)), [eventsByDate, selectedDate]);
