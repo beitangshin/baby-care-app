@@ -1,6 +1,6 @@
 export const BABY_CARE_SCHEMA_VERSION = 1 as const;
 
-export const CARE_EVENT_CATEGORIES = ["feeding", "sleep", "diaper", "medicine", "note"] as const;
+export const CARE_EVENT_CATEGORIES = ["feeding", "pumping", "sleep", "diaper", "medicine", "note"] as const;
 export type CareEventCategory = (typeof CARE_EVENT_CATEGORIES)[number];
 
 export const FEEDING_METHODS = ["breast", "bottle", "solid"] as const;
@@ -43,7 +43,7 @@ export interface CareEvent {
   localTime: string;
   timeZone: string;
   durationMinutes: number | null;
-  /** Wake-up / end time for sleep (and feeding); durationMinutes is derived from it when set. */
+  /** Wake-up / end time for sleep, pumping (and feeding); durationMinutes is derived from it when set. */
   endedAt: number | null;
   /** Structured feeding details; null when not recorded or not applicable. */
   feedingMethod: FeedingMethod | null;

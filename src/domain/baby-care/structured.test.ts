@@ -52,8 +52,8 @@ describe("structured care records", () => {
   it("rejects structured fields on the wrong category and invalid amounts", async () => {
     const { service, baby } = await makeService();
     const base = { babyId: baby.id, localDate: "2026-01-02", localTime: "08:00" } as const;
-    await expect(service.addEvent({ ...base, category: "sleep", amountMl: 120 })).rejects.toThrow("奶量只能用于喂养记录");
-    await expect(service.addEvent({ ...base, category: "diaper", side: "left" })).rejects.toThrow("左右侧只能用于喂养记录");
+    await expect(service.addEvent({ ...base, category: "sleep", amountMl: 120 })).rejects.toThrow("奶量只能用于喂养或吸奶记录");
+    await expect(service.addEvent({ ...base, category: "diaper", side: "left" })).rejects.toThrow("左右侧只能用于喂养或吸奶记录");
     await expect(service.addEvent({ ...base, category: "feeding", diaperKind: "wet" })).rejects.toThrow("尿布类型只能用于换尿布记录");
     await expect(service.addEvent({ ...base, category: "feeding", feedingMethod: "bottle", amountMl: 0 })).rejects.toThrow("奶量无效");
     await expect(service.addEvent({ ...base, category: "feeding", feedingMethod: "bottle", amountMl: 5000 })).rejects.toThrow("奶量无效");
@@ -128,11 +128,11 @@ describe("sleep wake-up time", () => {
     await expect(service.addEvent({
       babyId: baby.id, category: "sleep", startsAt: start,
       localDate: "2026-01-02", localTime: "20:00", endedAt: start - 60_000,
-    })).rejects.toThrow("醒来时间");
+    })).rejects.toThrow("结束时间必须晚于开始时间");
     await expect(service.addEvent({
       babyId: baby.id, category: "diaper", startsAt: start,
       localDate: "2026-01-02", localTime: "20:00", endedAt: start + 60_000,
-    })).rejects.toThrow("结束时间只能用于睡眠或喂养记录");
+    })).rejects.toThrow("结束时间只能用于睡眠、吸奶或喂养记录");
   });
 });
 

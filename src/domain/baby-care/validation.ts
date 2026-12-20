@@ -35,9 +35,9 @@ export function assertCareEvent(input: NewCareEvent): void {
   }
   if (input.endedAt !== undefined && input.endedAt !== null) {
     if (!Number.isFinite(input.endedAt)) throw new Error("结束时间无效");
-    if (input.category !== "sleep" && input.category !== "feeding") throw new Error("结束时间只能用于睡眠或喂养记录");
+    if (input.category !== "sleep" && input.category !== "feeding" && input.category !== "pumping") throw new Error("结束时间只能用于睡眠、吸奶或喂养记录");
     if (input.startsAt !== undefined && (input.endedAt <= input.startsAt || input.endedAt - input.startsAt > 24 * 60 * 60_000)) {
-      throw new Error("醒来时间必须晚于开始时间，且在 24 小时内");
+      throw new Error("结束时间必须晚于开始时间，且在 24 小时内");
     }
   }
   if (input.feedingMethod !== undefined && input.feedingMethod !== null) {
@@ -46,11 +46,11 @@ export function assertCareEvent(input: NewCareEvent): void {
   }
   if (input.side !== undefined && input.side !== null) {
     if (!(FEED_SIDES as readonly string[]).includes(input.side)) throw new Error("左右侧无效");
-    if (input.category !== "feeding") throw new Error("左右侧只能用于喂养记录");
+    if (input.category !== "feeding" && input.category !== "pumping") throw new Error("左右侧只能用于喂养或吸奶记录");
   }
   if (input.amountMl !== undefined && input.amountMl !== null) {
     if (!Number.isFinite(input.amountMl) || input.amountMl <= 0 || input.amountMl > 2000) throw new Error("奶量无效");
-    if (input.category !== "feeding") throw new Error("奶量只能用于喂养记录");
+    if (input.category !== "feeding" && input.category !== "pumping") throw new Error("奶量只能用于喂养或吸奶记录");
   }
   if (input.diaperKind !== undefined && input.diaperKind !== null) {
     if (!(DIAPER_KINDS as readonly string[]).includes(input.diaperKind)) throw new Error("尿布类型无效");

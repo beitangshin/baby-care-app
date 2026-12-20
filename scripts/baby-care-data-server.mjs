@@ -21,7 +21,7 @@ const host = process.env.HOST ?? (process.env.NODE_ENV === "production" ? "0.0.0
 let writeQueue = Promise.resolve();
 
 // Keep the wire format aligned with migrateBabyCareSnapshot in src/domain/baby-care/storage.ts.
-const categories = new Set(["feeding", "sleep", "diaper", "medicine", "note"]);
+const categories = new Set(["feeding", "pumping", "sleep", "diaper", "medicine", "note"]);
 const feedingMethods = new Set(["breast", "bottle", "solid"]);
 const feedSides = new Set(["left", "right", "both"]);
 const diaperKinds = new Set(["wet", "dirty", "both"]);
@@ -43,7 +43,7 @@ function migrateBabyCareSnapshot(value) {
       validTimeZone(item.timeZone) && (item.archivedAt === null || Number.isFinite(item.archivedAt)) &&
       Number.isFinite(item.createdAt) && Number.isFinite(item.updatedAt))) return null;
   if (!value.events.every((item) => item && typeof item.id === "string" && typeof item.babyId === "string" &&
-      categories.has(item.category) && Number.isFinite(item.startsAt) && typeof item.localDate === "string" &&
+      (categories.has(item.category) || (typeof item.category === "string" && item.category.length > 0 && item.category.length <= 40)) && Number.isFinite(item.startsAt) && typeof item.localDate === "string" &&
       typeof item.localTime === "string" && validTimeZone(item.timeZone) &&
       (item.durationMinutes === null || Number.isFinite(item.durationMinutes)) &&
       (item.endedAt === undefined || item.endedAt === null ||

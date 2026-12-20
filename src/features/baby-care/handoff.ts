@@ -25,9 +25,14 @@ export interface BabyCareHandoff<T extends HandoffEvent> {
   todayFeedingMl: number;
   /** Latest sleep with no wake-up recorded yet (within 18h), if any. */
   ongoingSleep: T | null;
+  /** Latest pumping session with no end recorded yet (within 6h), if any. */
+  ongoingPumping: T | null;
+  todayPumpingCount: number;
+  todayPumpingMinutes: number;
+  todayPumpingMl: number;
 }
 
-const CATEGORIES: CareEventCategory[] = ["feeding", "sleep", "diaper", "medicine", "note"];
+const CATEGORIES: CareEventCategory[] = ["feeding", "pumping", "sleep", "diaper", "medicine", "note"];
 
 /**
  * Summarize what a caregiver taking over needs first: the most recent entry
@@ -47,7 +52,7 @@ export function buildHandoff<T extends HandoffEvent>(
   >;
 
   for (const event of active) {
-    if (event.startsAt > now) continue;
+    if (event.startsAt > now || !(event.category in latest)) continue;
     const current = latest[event.category];
     if (!current || event.startsAt > current.startsAt) latest[event.category] = event;
   }
@@ -60,6 +65,12 @@ export function buildHandoff<T extends HandoffEvent>(
   const todayEvents = active.filter((event) => event.localDate === todayDate);
 
   const todayFeedings = todayEvents.filter((event) => event.category === "feeding");
+  const todayPumpings = todayEvents.filter((event) => event.category === "pumping");
+  const ongoing = (category: CareEventCategory, windowMs: number): T | null => {
+    const event = latest[category];
+    return event && event.endedAt == null && event.durationMinutes == null &&
+      now - event.startsAt < windowMs ? event : null;
+  };
   return {
     latest,
     next,
@@ -67,13 +78,15 @@ export function buildHandoff<T extends HandoffEvent>(
     todayCompleted: todayEvents.filter((event) => event.completed).length,
     todayFeedingCount: todayFeedings.length,
     todayFeedingMl: todayFeedings.reduce((sum, event) => sum + (event.amountMl ?? 0), 0),
-    ongoingSleep:
-      latest.sleep &&
-      latest.sleep.endedAt == null &&
-      latest.sleep.durationMinutes == null &&
-      now - latest.sleep.startsAt < 18 * 60 * 60_000
-        ? latest.sleep
-        : null,
+    ongoingSleep: ongoing("sleep", 18 * 60 * 60_000),
+    // A pumping session forgotten for over 6h is treated as finished so the
+    // button can start a fresh session instead of ending a stale one.
+    ongoingPumping: ongoing("pumping", 6 * 60 * 60_000),
+    todayPumpingCount: todayPumpings.length,
+    todayPumpingMinutes: todayPumpings.reduce((sum, event) => sum +
+      (event.durationMinutes ??
+        (event.endedAt != null ? Math.max(0, Math.round((event.endedAt - event.startsAt) / 60_000)) : 0)), 0),
+    todayPumpingMl: todayPumpings.reduce((sum, event) => sum + (event.amountMl ?? 0), 0),
   };
 }
 

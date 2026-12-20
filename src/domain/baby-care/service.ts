@@ -336,7 +336,7 @@ export class BabyCareService {
       const startsAt = input.startsAt ?? localDateTimeToEpoch(localDate, localTime, timeZone);
       const endedAt = input.endedAt ?? null;
       if (endedAt !== null && (endedAt <= startsAt || endedAt - startsAt > 24 * 60 * 60_000)) {
-        throw new Error("醒来时间必须晚于开始时间，且在 24 小时内");
+        throw new Error("结束时间必须晚于开始时间，且在 24 小时内");
       }
       const event: CareEvent = {
         id: this.idFactory(), babyId: input.babyId, category: input.category, startsAt, localDate, localTime, timeZone,
@@ -363,7 +363,7 @@ export class BabyCareService {
         if (update.side === undefined) candidate.side = null;
         if (update.amountMl === undefined) candidate.amountMl = null;
         if (update.diaperKind === undefined) candidate.diaperKind = null;
-        if (update.endedAt === undefined && update.category !== "sleep" && update.category !== "feeding") candidate.endedAt = null;
+        if (update.endedAt === undefined && update.category !== "sleep" && update.category !== "feeding" && update.category !== "pumping") candidate.endedAt = null;
       }
       assertCareEvent(candidate);
       if (update.localDate || update.localTime || update.timeZone) {
@@ -372,7 +372,7 @@ export class BabyCareService {
       }
       if (candidate.endedAt != null) {
         if (candidate.endedAt <= candidate.startsAt || candidate.endedAt - candidate.startsAt > 24 * 60 * 60_000) {
-          throw new Error("醒来时间必须晚于开始时间，且在 24 小时内");
+          throw new Error("结束时间必须晚于开始时间，且在 24 小时内");
         }
         candidate.durationMinutes = Math.round((candidate.endedAt - candidate.startsAt) / 60_000);
       } else if (update.endedAt === null && update.durationMinutes === undefined) {

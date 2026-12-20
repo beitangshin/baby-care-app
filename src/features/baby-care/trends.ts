@@ -15,6 +15,9 @@ export interface DailyTrend {
   date: string;
   feedingCount: number;
   feedingMl: number;
+  pumpingCount: number;
+  pumpingMinutes: number;
+  pumpingMl: number;
   sleepCount: number;
   sleepMinutes: number;
   diaperCount: number;
@@ -27,11 +30,16 @@ export interface TrendSummary {
   activeDays: number;
   feedingCount: number;
   feedingMl: number;
+  pumpingCount: number;
+  pumpingMinutes: number;
+  pumpingMl: number;
   sleepMinutes: number;
   diaperCount: number;
   /** Per calendar day in the period. */
   avgFeedingCount: number;
   avgFeedingMl: number;
+  avgPumpingCount: number;
+  avgPumpingMinutes: number;
   avgSleepMinutes: number;
   avgDiaperCount: number;
   /** Percent change vs the previous period of the same length; null when
@@ -39,6 +47,8 @@ export interface TrendSummary {
   change: {
     feedingCount: number | null;
     feedingMl: number | null;
+    pumpingCount: number | null;
+    pumpingMinutes: number | null;
     sleepMinutes: number | null;
     diaperCount: number | null;
   };
@@ -49,6 +59,9 @@ function emptyDay(date: string): DailyTrend {
     date,
     feedingCount: 0,
     feedingMl: 0,
+    pumpingCount: 0,
+    pumpingMinutes: 0,
+    pumpingMl: 0,
     sleepCount: 0,
     sleepMinutes: 0,
     diaperCount: 0,
@@ -77,6 +90,12 @@ function aggregate<T extends TrendEvent>(
     if (event.category === "feeding") {
       day.feedingCount += 1;
       day.feedingMl += event.amountMl ?? 0;
+    } else if (event.category === "pumping") {
+      day.pumpingCount += 1;
+      day.pumpingMl += event.amountMl ?? 0;
+      day.pumpingMinutes +=
+        event.durationMinutes ??
+        (event.endedAt != null ? Math.max(0, Math.round((event.endedAt - event.startsAt) / 60_000)) : 0);
     } else if (event.category === "sleep") {
       day.sleepCount += 1;
       day.sleepMinutes +=
@@ -115,6 +134,9 @@ export function buildTrends<T extends TrendEvent>(
 
   const feedingCount = sum(days, "feedingCount");
   const feedingMl = sum(days, "feedingMl");
+  const pumpingCount = sum(days, "pumpingCount");
+  const pumpingMinutes = sum(days, "pumpingMinutes");
+  const pumpingMl = sum(days, "pumpingMl");
   const sleepMinutes = sum(days, "sleepMinutes");
   const diaperCount = sum(days, "diaperCount");
 
@@ -123,15 +145,22 @@ export function buildTrends<T extends TrendEvent>(
     activeDays: days.filter((day) => day.total > 0).length,
     feedingCount,
     feedingMl,
+    pumpingCount,
+    pumpingMinutes,
+    pumpingMl,
     sleepMinutes,
     diaperCount,
     avgFeedingCount: feedingCount / dayCount,
     avgFeedingMl: feedingMl / dayCount,
+    avgPumpingCount: pumpingCount / dayCount,
+    avgPumpingMinutes: pumpingMinutes / dayCount,
     avgSleepMinutes: sleepMinutes / dayCount,
     avgDiaperCount: diaperCount / dayCount,
     change: {
       feedingCount: percentChange(feedingCount, sum(previous, "feedingCount")),
       feedingMl: percentChange(feedingMl, sum(previous, "feedingMl")),
+      pumpingCount: percentChange(pumpingCount, sum(previous, "pumpingCount")),
+      pumpingMinutes: percentChange(pumpingMinutes, sum(previous, "pumpingMinutes")),
       sleepMinutes: percentChange(sleepMinutes, sum(previous, "sleepMinutes")),
       diaperCount: percentChange(diaperCount, sum(previous, "diaperCount")),
     },

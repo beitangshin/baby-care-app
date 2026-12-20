@@ -3,6 +3,7 @@ import { expandRecurrence } from "./recurrence";
 
 const emptyTotals = (): Record<CareEventCategory, number> => ({
   feeding: 0,
+  pumping: 0,
   sleep: 0,
   diaper: 0,
   medicine: 0,
@@ -23,6 +24,6 @@ export function buildReport(
   }
   selected.sort((a, b) => a.startsAt - b.startsAt);
   const totals = emptyTotals();
-  for (const event of selected) totals[event.category] += 1;
+  for (const event of selected) if (event.category in totals) totals[event.category] += 1;
   return { babyId, from, to, totals, events: selected };
 }

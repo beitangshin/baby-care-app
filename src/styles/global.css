@@ -1994,6 +1994,14 @@ button.calendar-grid__day {
   color: #b8f2d8;
 }
 
+.calendar-event-tag[data-category="pumping"],
+.event-chip[data-category="pumping"],
+.calendar-day-event[data-category="pumping"] {
+  border-color: rgb(196 167 255 / 38%);
+  background: rgb(196 167 255 / 16%);
+  color: #ddccff;
+}
+
 .calendar-event-tag[data-category="sleep"],
 .event-chip[data-category="sleep"],
 .calendar-day-event[data-category="sleep"] {
@@ -2460,14 +2468,15 @@ button.calendar-grid__day {
 .handoff-card .handoff-label { color: var(--focus-muted); font-size: 0.75rem; }
 .handoff-card strong { color: var(--focus-accent-strong); font-size: 1.25rem; line-height: 1.15; }
 .handoff-card span:last-child { color: var(--focus-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
-.quick-log-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
+.quick-log-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.5rem; }
 .quick-log-button { min-height: 3.4rem; padding: 0.6rem 0.25rem; color: #11162a; background: var(--focus-accent-strong); border: 0; border-radius: 14px; font-size: 1rem; font-weight: 800; }
 .quick-log-button:disabled { opacity: 0.55; }
+.quick-log-button.is-finishing { background: #c4a7ff; }
 .today-list { display: grid; gap: 0.6rem; padding: 0; list-style: none; }
 .today-list .care-event { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.55rem; padding: 0.7rem; color: var(--focus-text); background: #1b2745; border: 1px solid #34466e; border-radius: 12px; }
 .today-list .care-event-main { display: grid; gap: 0.2rem; }
 .today-list .care-event-main span { color: var(--focus-muted); font-size: 0.82rem; }
-@media (max-width: 480px) { .quick-log-grid { grid-template-columns: repeat(2, 1fr); } .quick-log-button { min-height: 3.8rem; } }
+@media (max-width: 480px) { .quick-log-grid { grid-template-columns: repeat(3, 1fr); } .quick-log-button { min-height: 3.8rem; } }
 .today-feeding-summary { margin: 0 0 0.7rem; font-size: 0.85rem; }
 .today-list .care-event { grid-template-columns: auto 1fr auto auto; }
 

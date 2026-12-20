@@ -186,6 +186,15 @@ function isValidEvent(value: unknown): boolean {
       (value.deletedAt !== null && !Number.isFinite(value.deletedAt))) return false;
   try {
     assertTimeZone(value.timeZone);
+    // Events from a newer client with an unknown category are kept as-is so
+    // syncing from this client cannot delete them; the UI ignores them.
+    if (typeof value.category === "string" && value.category &&
+        !["feeding", "pumping", "sleep", "diaper", "medicine", "note"].includes(value.category)) {
+      const endedAt = value.endedAt ?? null;
+      return endedAt === null || (Number.isFinite(endedAt) &&
+        (endedAt as number) > (value.startsAt as number) &&
+        (endedAt as number) - (value.startsAt as number) <= 24 * 60 * 60_000);
+    }
     assertCareEvent({ babyId: value.babyId, category: value.category as never, startsAt: value.startsAt as number, localDate: value.localDate, localTime: value.localTime, timeZone: value.timeZone, durationMinutes: value.durationMinutes as number | null, endedAt: (value.endedAt ?? null) as number | null, feedingMethod: (value.feedingMethod ?? null) as never, side: (value.side ?? null) as never, amountMl: (value.amountMl ?? null) as number | null, diaperKind: (value.diaperKind ?? null) as never, note: value.note, completed: value.completed, recurrence: value.recurrence as never });
     assertRecurrence(value.recurrence as never);
     return true;
