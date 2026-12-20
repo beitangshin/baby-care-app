@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  deletePhoto, downloadPhotoArchive, fetchDayPhotos, fetchPhotoBlob, fetchPhotoStatus, processAndUploadPhoto,
+  deletePhoto, downloadPhotoArchive, downloadPhotoOriginal, fetchDayPhotos, fetchPhotoBlob, fetchPhotoStatus, processAndUploadPhoto,
   type PhotoMetadata, type PhotoStatus,
 } from "./photos";
 
@@ -59,6 +59,7 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingOriginal, setDownloadingOriginal] = useState(false);
   const [viewer, setViewer] = useState<PhotoMetadata | null>(null);
   const [localFeedback, setLocalFeedback] = useState<Feedback | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -140,6 +141,19 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
       report({ kind: "error", message: errorText(error) });
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const handleDownloadOriginal = async (photo: PhotoMetadata) => {
+    if (downloadingOriginal) return;
+    setDownloadingOriginal(true);
+    try {
+      const result = await downloadPhotoOriginal(photo);
+      report({ kind: "status", message: `已开始下载这张照片原图（${result.filename}）。` });
+    } catch (error) {
+      report({ kind: "error", message: errorText(error) });
+    } finally {
+      setDownloadingOriginal(false);
     }
   };
 
@@ -242,6 +256,7 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
       <div className="photo-viewer-bar">
         <span>{viewer.localDate}</span>
         <span className="photo-viewer-actions">
+          <button className="button button-small button-secondary" type="button" disabled={downloadingOriginal} onClick={() => void handleDownloadOriginal(viewer)}>{downloadingOriginal ? "下载中…" : "下载原图"}</button>
           <button className="button button-small button-danger" type="button" disabled={deletingId !== null} onClick={() => void handleDelete(viewer)}>删除</button>
           <button className="icon-button" type="button" aria-label="关闭大图" onClick={() => setViewer(null)}>×</button>
         </span>

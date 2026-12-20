@@ -10,7 +10,7 @@ import {
 } from "./auth.mjs";
 import {
   createD1PhotoMetadataStore, createLocalPhotoMetadataStore, createPhotoService,
-  createR2Client, photoConfigFromEnv,
+  createR2Client, photoConfigFromEnv, photoDownloadFilename,
 } from "./photos.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -412,23 +412,30 @@ const server = createServer(async (request, response) => {
       if (segments.length === 4 && segments[2] === "baby" && request.method === "DELETE") {
         return sendJson(response, 200, await photoService.deleteBabyPhotos(account, segments[3]));
       }
-      if (segments.length === 4 && request.method === "GET" && ["original", "thumbnail"].includes(segments[3])) {
+      if (segments.length === 4 && ["GET", "HEAD"].includes(request.method) && ["original", "thumbnail"].includes(segments[3])) {
         const image = await photoService.getImage(account, segments[2], segments[3]);
+        // ?download=1 saves the stored original as a JPG file (attachment,
+        // dated filename); without it the image stays inline for the
+        // thumbnail grid and large viewer. HEAD lets the client check auth
+        // and filename before handing the GET to the download manager.
+        const download = segments[3] === "original" && url.searchParams.get("download") === "1";
         const etag = `"${image.photo.id}-${segments[3]}"`;
         const headers = {
           "Content-Type": image.contentType,
           "Content-Length": image.body.length,
-          "Content-Disposition": `inline; filename="${image.photo.localDate}-${segments[3]}.jpg"`,
-          "Cache-Control": "private, max-age=31536000, immutable",
+          "Content-Disposition": download
+            ? `attachment; filename="${photoDownloadFilename(image.photo)}"`
+            : `inline; filename="${image.photo.localDate}-${segments[3]}.jpg"`,
+          "Cache-Control": download ? "no-store" : "private, max-age=31536000, immutable",
           ETag: etag,
           "X-Content-Type-Options": "nosniff",
         };
-        if (request.headers["if-none-match"] === etag) {
+        if (!download && request.headers["if-none-match"] === etag) {
           response.writeHead(304, headers);
           return response.end();
         }
         response.writeHead(200, headers);
-        return response.end(image.body);
+        return response.end(request.method === "HEAD" ? undefined : image.body);
       }
       if (segments.length === 3 && request.method === "DELETE") {
         return sendJson(response, 200, await photoService.deletePhoto(account, segments[2]));

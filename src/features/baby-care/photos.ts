@@ -294,6 +294,25 @@ function saveBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+/** Cross-origin save: system share sheet when available, else download attribute. */
+async function saveFileViaShareOrDownload(blob: Blob, filename: string, type: string): Promise<void> {
+  const file = new File([blob], filename, { type });
+  const shareNavigator = navigator as Navigator & {
+    canShare?: (data: { files: File[] }) => boolean;
+    share?: (data: { files: File[]; title?: string }) => Promise<void>;
+  };
+  if (shareNavigator.canShare?.({ files: [file] }) && shareNavigator.share) {
+    try {
+      await shareNavigator.share({ files: [file], title: filename });
+      return;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      // Fall through to the download attribute.
+    }
+  }
+  saveBlob(blob, filename);
+}
+
 /**
  * Download stored originals as one ZIP. The session cookie is the only
  * credential, so the same account signed in on another phone/browser (or
@@ -360,22 +379,66 @@ export async function downloadPhotoArchive(
     }
   }
   const blob = new Blob(chunks as BlobPart[], { type: "application/zip" });
-  const file = new File([blob], filename, { type: "application/zip" });
-  const shareNavigator = navigator as Navigator & {
-    canShare?: (data: { files: File[] }) => boolean;
-    share?: (data: { files: File[]; title?: string }) => Promise<void>;
-  };
-  if (shareNavigator.canShare?.({ files: [file] }) && shareNavigator.share) {
-    try {
-      await shareNavigator.share({ files: [file], title: filename });
-      return { count, filename };
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return { count, filename };
-      // Fall through to the download attribute.
-    }
-  }
-  saveBlob(blob, filename);
+  await saveFileViaShareOrDownload(blob, filename, "application/zip");
   return { count, filename };
+}
+
+export function photoDownloadPath(id: string): string {
+  return `/api/photos/${encodeURIComponent(id)}/original?download=1`;
+}
+
+/** Fallback filename from metadata, mirroring the server's dated name. */
+export function photoDownloadFilename(photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt">): string {
+  const time = new Date(photo.takenAt).toISOString().slice(11, 19).replace(/:/g, "");
+  const suffix = photo.id.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "photo";
+  return `${photo.localDate}_${time}_${suffix}.jpg`;
+}
+
+/**
+ * Download one stored original as a JPG file (not a ZIP). Same auth and
+ * save paths as the bulk archive: same-origin hands the GET to the
+ * browser download manager (iOS saves to Files), Capacitor fetches with
+ * the session cookie and offers the share sheet.
+ */
+export async function downloadPhotoOriginal(
+  photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt">,
+): Promise<{ filename: string }> {
+  const path = photoDownloadPath(photo.id);
+  let head: Response;
+  try {
+    head = await fetch(`${API_BASE}${path}`, { method: "HEAD", credentials: "include" });
+  } catch {
+    throw new Error("照片下载连接失败，请检查网络后重试");
+  }
+  if (!head.ok) throw await archiveError(head);
+  const filename = archiveFilenameFromDisposition(
+    head.headers.get("Content-Disposition"),
+    photoDownloadFilename(photo),
+  );
+
+  if (!API_BASE) {
+    const anchor = document.createElement("a");
+    anchor.href = path;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return { filename };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      credentials: "include",
+      headers: { Accept: "image/jpeg" },
+    });
+  } catch {
+    throw new Error("照片下载连接失败，请检查网络后重试");
+  }
+  if (!response.ok) throw await archiveError(response);
+  const blob = await response.blob();
+  await saveFileViaShareOrDownload(blob, filename, "image/jpeg");
+  return { filename };
 }
 
 export function deletePhoto(id: string): Promise<{ ok: true }> {

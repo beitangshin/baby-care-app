@@ -568,6 +568,11 @@ export function photoArchiveEntryName(photo) {
   return `${photo.localDate}/${photo.localDate}_${time}_${suffix}.jpg`;
 }
 
+/** Single-photo download filename, e.g. 2026-12-20_101530_ab12cd34.jpg */
+export function photoDownloadFilename(photo) {
+  return photoArchiveEntryName(photo).split("/")[1];
+}
+
 export function createZipWriter(write) {
   const central = [];
   let offset = 0;

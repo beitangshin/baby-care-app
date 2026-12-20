@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createD1PhotoMetadataStore, createLocalPhotoMetadataStore,
   createMemoryPhotoMetadataStore, createPhotoService, createR2Client,
-  crc32, parseJpegDimensions, photoArchiveEntryName, photoConfigFromEnv, validatePhotoUpload,
+  crc32, parseJpegDimensions, photoArchiveEntryName, photoConfigFromEnv, photoDownloadFilename, validatePhotoUpload,
 } from "./photos.mjs";
 
 function jpeg(width, height) {
@@ -245,6 +245,11 @@ describe("photo service", () => {
     expect(zip.readUInt32LE(14)).toBe(crc32(original));
     expect(photoArchiveEntryName({ id: "abc-def", localDate: "2026-12-20", takenAt: Date.UTC(2026, 11, 20, 1, 2, 3) }))
       .toBe("2026-12-20/2026-12-20_010203_abcdef.jpg");
+  });
+
+  it("names single-photo downloads with date and time", () => {
+    expect(photoDownloadFilename({ id: "abc-def", localDate: "2026-12-20", takenAt: Date.UTC(2026, 11, 20, 1, 2, 3) }))
+      .toBe("2026-12-20_010203_abcdef.jpg");
   });
 
   it("notes missing objects inside the archive instead of aborting", async () => {

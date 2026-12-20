@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   archiveFilenameFromDisposition, assignPhotoDate, parseExifDateTime, photoArchivePath,
-  photoCountForDate, resizeDimensions,
+  photoCountForDate, photoDownloadFilename, photoDownloadPath, resizeDimensions,
 } from "./photos";
 
 /** Build a minimal JPEG whose EXIF block carries DateTimeOriginal + offset. */
@@ -109,6 +109,13 @@ describe("photo archive download", () => {
       .toBe("/api/photos/archive?babyId=b&scope=month&month=2026-12");
     expect(photoArchivePath({ babyId: "b", scope: "day", date: "2026-12-20" }))
       .toBe("/api/photos/archive?babyId=b&scope=day&date=2026-12-20");
+  });
+
+  it("builds single-photo download path and dated filename", () => {
+    expect(photoDownloadPath("photo 1")).toBe("/api/photos/photo%201/original?download=1");
+    expect(photoDownloadFilename({
+      id: "abc-def", localDate: "2026-12-20", takenAt: Date.UTC(2026, 11, 20, 1, 2, 3),
+    })).toBe("2026-12-20_010203_abcdef.jpg");
   });
 
   it("reads a safe filename from Content-Disposition", () => {
