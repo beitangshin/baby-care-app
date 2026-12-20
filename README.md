@@ -45,6 +45,12 @@ The checked-in `render.yaml` defines a free Render Docker web service. It serves
 
 Baby-care records are hosted in Cloudflare D1 rather than only on your PC, and travel between Render and Cloudflare over HTTPS. The single D1 row now holds the account store (accounts, sessions, and each account's snapshot).
 
+## 日历照片 / Calendar photos
+
+月历格子只显示小圆点和照片张数；点进某天后，日详情顶部是照片墙，可多选批量上传、查看大图和删除单张。照片在浏览器里压缩到长边约 2048px 并生成 480px 缩略图（同时去掉 EXIF），按 EXIF 拍摄日期归日，读不到拍摄时间时归到所选日期。照片二进制只存 Cloudflare R2，元数据存在 D1 的独立表 `baby_care_photos` 中，绝不进入同步快照，因此上传/删除照片不会和护理记录同步冲突。照片只能在登录后通过服务端读取，并按账号隔离。
+
+启用方法：在 Cloudflare 开通 R2、创建一个私有 bucket，并创建只对该 bucket 有对象读写权限的 R2 API token；在 Render 环境变量中填写 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`（不要写进代码或仓库）。四项缺一或格式无效时照片功能会明确禁用，但护理记录不受影响。本地开发可用同样的环境变量测试，元数据会写到 `data/baby-care-photos.json`。
+
 Cloudflare's current D1 Free limits are 5 million rows read/day, 100,000 rows written/day, 5 GB account-wide storage, 500 MB per database, and 10 databases/account; Free Time Travel retention is 7 days. This app stores one snapshot row, so normal household use should be well within query/storage quotas, though every save replaces that row. When daily limits are exceeded, D1 rejects queries until the quota resets. See [D1 pricing/quotas](https://developers.cloudflare.com/d1/platform/pricing/) and [D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
 
 Render Free services spin down after 15 minutes idle and may take about a minute to wake; their local files are ephemeral and lost on restart/redeploy. The app therefore stores production data in D1, not a Render disk. Render describes its Free tier as intended for testing/hobby use, not production; choose a paid service if consistent availability matters. See [Render Free service limitations](https://render.com/docs/free).

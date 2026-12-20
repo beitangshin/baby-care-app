@@ -1,4 +1,4 @@
-const CACHE_NAME = "baby-care-pwa-v5";
+const CACHE_NAME = "baby-care-pwa-v6";
 const APP_SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icons/baby-care.svg"];
 
 self.addEventListener("install", (event) => {

@@ -8,6 +8,10 @@ import {
   authenticate, clearSessionCookie, createAccount, createSession, deleteAccount, deleteSession,
   findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
 } from "./auth.mjs";
+import {
+  createD1PhotoMetadataStore, createLocalPhotoMetadataStore, createPhotoService,
+  createR2Client, photoConfigFromEnv,
+} from "./photos.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const statePath = process.env.BABY_CARE_DATA_FILE ? resolve(process.env.BABY_CARE_DATA_FILE) : join(root, "data", "baby-care.json");
@@ -85,6 +89,37 @@ if (configuredD1.length === d1Names.length) {
   store = createD1Store({ accountId: process.env.D1_ACCOUNT_ID, databaseId: process.env.D1_DATABASE_ID, apiToken: process.env.D1_API_TOKEN });
 } else store = await createLocalStore();
 await store.initialize();
+
+// Calendar photos are optional: missing/partial R2 configuration or a photo
+// metadata initialization failure disables only photos, never care records.
+// Metadata lives in a dedicated D1 table (local JSON in development), not in
+// the synced snapshot, so uploads cannot conflict with record sync.
+const photoConfig = photoConfigFromEnv();
+let photoMetadataStore = null;
+try {
+  photoMetadataStore = configuredD1.length === d1Names.length
+    ? createD1PhotoMetadataStore(store)
+    : createLocalPhotoMetadataStore(
+        process.env.BABY_CARE_PHOTO_METADATA_FILE
+          ? resolve(process.env.BABY_CARE_PHOTO_METADATA_FILE)
+          : join(dirname(statePath), "baby-care-photos.json"),
+      );
+  await photoMetadataStore.initialize();
+} catch {
+  console.error("Photo metadata initialization failed; calendar photos are disabled");
+  photoMetadataStore = null;
+}
+let photoService = null;
+let photoStatus = { enabled: false, reason: photoConfig.reason };
+if (photoConfig.enabled && photoMetadataStore) {
+  photoService = createPhotoService({
+    objectStore: createR2Client(photoConfig.config),
+    metadataStore: photoMetadataStore,
+  });
+  photoStatus = { enabled: true, reason: null };
+} else if (photoConfig.enabled) {
+  photoStatus = { enabled: false, reason: "照片元数据存储初始化失败，照片功能已禁用" };
+}
 
 async function loadDb() {
   const db = normalizeDb(await store.readState(), migrateBabyCareSnapshot);
@@ -185,7 +220,9 @@ const server = createServer(async (request, response) => {
   let pathname;
   try { pathname = new URL(request.url ?? "/", "http://localhost").pathname; }
   catch { return sendJson(response, 400, { error: "Invalid URL" }); }
-  if (pathname === "/healthz" && request.method === "GET") return sendJson(response, 200, { ok: true });
+  if (pathname === "/healthz" && request.method === "GET") {
+    return sendJson(response, 200, { ok: true, photosEnabled: photoService !== null });
+  }
 
   if (request.method === "OPTIONS" && pathname.startsWith("/api/")) {
     response.writeHead(204, corsHeaders(request));
@@ -246,13 +283,33 @@ const server = createServer(async (request, response) => {
       }
       if (pathname === "/api/auth/account" && request.method === "DELETE") {
         const body = await readJson(request, 16_384);
-        const result = await withDb((db) => {
+        const accountId = await withDb((db) => {
           const account = findSessionAccount(db, token);
           if (!account) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
           if (!authenticate(db, account.username, body?.password)) {
             throw Object.assign(new Error("密码不正确"), { status: 403, publicMessage: "密码不正确，账号未注销" });
           }
-          deleteAccount(db, account.id);
+          return account.id;
+        });
+        // Remove photo binaries/metadata before the account row goes away;
+        // if storage deletion fails, keep the account so it can be retried.
+        if (photoService) await photoService.deleteAccountPhotos({ id: accountId });
+        else if (photoMetadataStore) {
+          const existingPhotos = await photoMetadataStore.listAccount(accountId);
+          if (existingPhotos.length > 0) {
+            throw Object.assign(new Error("照片存储未配置，无法删除已有照片，账号未注销"), {
+              status: 503,
+              publicMessage: "照片存储未配置，无法删除已有照片，账号未注销。请先恢复照片存储配置后重试",
+            });
+          }
+        } else if (photoConfig.enabled) {
+          throw Object.assign(new Error("照片元数据存储不可用，账号未注销"), {
+            status: 503,
+            publicMessage: "照片元数据存储不可用，无法确认照片已删除，账号未注销",
+          });
+        }
+        const result = await withDb((db) => {
+          deleteAccount(db, accountId);
           return { ok: true };
         });
         return sendJson(response, 200, result, { "Set-Cookie": clearSessionCookie(secure, sameSite) });
@@ -264,6 +321,78 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 404, { error: "Not found" });
     } catch (error) {
       return fail(error, "认证服务暂不可用");
+    }
+  }
+
+  if (pathname === "/api/photos" || pathname.startsWith("/api/photos/")) {
+    if (request.method !== "GET" && !sameOrigin(request) && !crossSite) {
+      return sendJson(response, 403, { error: "Forbidden" });
+    }
+    try {
+      await writeQueue;
+      const db = await loadDb();
+      const account = findSessionAccount(db, token);
+      if (!account) return sendJson(response, 401, { error: "未登录" });
+      if (pathname === "/api/photos/status" && request.method === "GET") {
+        return sendJson(response, 200, photoStatus);
+      }
+      if (!photoService) {
+        return sendJson(response, 503, { error: photoStatus.reason ?? "照片功能尚未开启", ...photoStatus });
+      }
+      const url = new URL(request.url ?? "/", "http://localhost");
+      if (pathname === "/api/photos/counts" && request.method === "GET") {
+        const counts = await photoService.counts(account, {
+          babyId: url.searchParams.get("babyId") ?? "",
+          from: url.searchParams.get("from") ?? "",
+          to: url.searchParams.get("to") ?? "",
+        });
+        return sendJson(response, 200, { counts });
+      }
+      if (pathname === "/api/photos" && request.method === "GET") {
+        const photos = await photoService.list(account, {
+          babyId: url.searchParams.get("babyId") ?? "",
+          date: url.searchParams.get("date") ?? "",
+        });
+        return sendJson(response, 200, { photos });
+      }
+      if (pathname === "/api/photos" && request.method === "POST") {
+        // Base64 original (<=3 MB) + thumbnail (<=512 KB) plus JSON overhead.
+        const body = await readJson(request, 5_000_000);
+        const photo = await photoService.upload(account, body);
+        return sendJson(response, 201, photo);
+      }
+      if (pathname === "/api/photos/merge" && request.method === "POST") {
+        const body = await readJson(request, 16_384);
+        return sendJson(response, 200, await photoService.mergeBabyPhotos(account, body?.sourceBabyId, body?.targetBabyId));
+      }
+      const segments = pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+      if (segments.length === 4 && segments[2] === "baby" && request.method === "DELETE") {
+        return sendJson(response, 200, await photoService.deleteBabyPhotos(account, segments[3]));
+      }
+      if (segments.length === 4 && request.method === "GET" && ["original", "thumbnail"].includes(segments[3])) {
+        const image = await photoService.getImage(account, segments[2], segments[3]);
+        const etag = `"${image.photo.id}-${segments[3]}"`;
+        const headers = {
+          "Content-Type": image.contentType,
+          "Content-Length": image.body.length,
+          "Content-Disposition": `inline; filename="${image.photo.localDate}-${segments[3]}.jpg"`,
+          "Cache-Control": "private, max-age=31536000, immutable",
+          ETag: etag,
+          "X-Content-Type-Options": "nosniff",
+        };
+        if (request.headers["if-none-match"] === etag) {
+          response.writeHead(304, headers);
+          return response.end();
+        }
+        response.writeHead(200, headers);
+        return response.end(image.body);
+      }
+      if (segments.length === 3 && request.method === "DELETE") {
+        return sendJson(response, 200, await photoService.deletePhoto(account, segments[2]));
+      }
+      return sendJson(response, 404, { error: "Not found" });
+    } catch (error) {
+      return fail(error, error.status === 413 ? "照片太大，请重新选择照片" : "照片服务暂不可用");
     }
   }
 

@@ -2492,3 +2492,32 @@ button.calendar-grid__day {
 .baby-list { display: grid; gap: 0.5rem; }
 .action-card.is-current { outline: 2px solid var(--focus-accent-strong); }
 .baby-actions { display: flex; gap: 0.4rem; }
+
+/* Calendar photos: dot + count in the month grid, photo wall in day detail. */
+.focused-shell .calendar-day-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; min-height: 1rem; }
+.calendar-photo-count { display: inline-flex; align-items: center; gap: 0.18rem; color: #ffd9a8; font-size: 0.62rem; font-weight: 800; line-height: 1; }
+.calendar-photo-dot { width: 0.42rem; height: 0.42rem; border-radius: 50%; background: #ffb35c; box-shadow: 0 0 0 2px rgb(255 179 92 / 18%); }
+.photo-wall { margin-bottom: 1rem; padding: 0.85rem; background: #16213d; border: 1px solid #2d3c60; border-radius: 16px; }
+.photo-wall-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.photo-wall-heading h3 { margin: 0; font-size: 1rem; }
+.photo-wall-hint { margin: 0.45rem 0 0.75rem; font-size: 0.82rem; }
+.photo-file-input { display: none; }
+.photo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.photo-tile { position: relative; margin: 0; overflow: hidden; aspect-ratio: 1; background: #0d1529; border: 1px solid #34466e; border-radius: 12px; }
+.photo-tile-button { display: block; width: 100%; height: 100%; padding: 0; background: transparent; border: 0; cursor: pointer; }
+.photo-tile-button img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.photo-image-placeholder { display: grid; place-items: center; width: 100%; height: 100%; min-height: 5rem; color: var(--focus-muted); font-size: 0.78rem; text-align: center; }
+.photo-delete-button { position: absolute; right: 0.35rem; bottom: 0.35rem; padding: 0.22rem 0.45rem; color: #fff; background: rgb(20 8 14 / 78%); border: 1px solid rgb(255 255 255 / 28%); border-radius: 999px; font-size: 0.72rem; font-weight: 750; }
+.photo-delete-button:disabled { opacity: 0.55; }
+.photo-empty { margin: 0; }
+.photo-wall-error { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; color: #ffd3d9; }
+.photo-viewer { position: fixed; z-index: 30; inset: 0; display: grid; grid-template-rows: auto 1fr; padding: max(0.75rem, env(safe-area-inset-top)) 0.75rem max(0.75rem, env(safe-area-inset-bottom)); background: rgb(3 6 15 / 96%); }
+.photo-viewer-bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.25rem 0.25rem 0.75rem; color: var(--focus-text); font-weight: 750; }
+.photo-viewer-actions { display: inline-flex; align-items: center; gap: 0.5rem; }
+.photo-viewer-image { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.photo-viewer .photo-image-placeholder { min-height: 12rem; }
+@media (max-width: 480px) {
+  .photo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
+  .calendar-photo-count { font-size: 0.58rem; }
+}
+.photo-wall-feedback { margin: 0 0 0.75rem; }
