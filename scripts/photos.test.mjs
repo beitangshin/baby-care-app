@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createD1PhotoMetadataStore, createLocalPhotoMetadataStore,
   createMemoryPhotoMetadataStore, createPhotoService, createR2Client,
-  parseJpegDimensions, photoConfigFromEnv, validatePhotoUpload,
+  crc32, parseJpegDimensions, photoArchiveEntryName, photoConfigFromEnv, validatePhotoUpload,
 } from "./photos.mjs";
 
 function jpeg(width, height) {
@@ -205,6 +205,62 @@ describe("photo service", () => {
     expect(objectStore.objects.size).toBe(0);
     expect(metadataStore.dump()).toEqual([]);
   });
+  it("streams scoped ZIP archives of originals with account isolation", async () => {
+    const objectStore = fakeObjectStore();
+    const metadataStore = createMemoryPhotoMetadataStore();
+    let sequence = 0;
+    const service = createPhotoService({
+      objectStore, metadataStore, idFactory: () => `photo-${++sequence}`,
+    });
+    const owner = account("account-a");
+    const other = account("account-b");
+    await service.upload(owner, uploadInput());
+    await service.upload(owner, uploadInput({ localDate: "2026-11-30", takenAt: Date.UTC(2026, 10, 30, 9) }));
+    await service.upload(other, uploadInput());
+
+    // Month scope only includes that month; another account gets nothing.
+    const december = await service.prepareArchive(owner, { babyId: "baby-1", scope: "month", month: "2026-12" });
+    expect(december).toMatchObject({ count: 1, filename: "baby-photos-2026-12.zip" });
+    await expect(service.prepareArchive(other, { babyId: "baby-1", scope: "month", month: "2026-11" }))
+      .rejects.toThrow("还没有照片");
+    await expect(service.prepareArchive(owner, { babyId: "baby-1", scope: "month", month: "2026-13" }))
+      .rejects.toThrow("月份无效");
+
+    const all = await service.prepareArchive(owner, { babyId: "baby-1", scope: "all" });
+    expect(all.count).toBe(2);
+    const chunks = [];
+    const result = await service.streamArchive(all, async (chunk) => { chunks.push(chunk); });
+    expect(result).toMatchObject({ written: 2, skipped: 0 });
+    const zip = Buffer.concat(chunks);
+    expect(result.bytes).toBe(zip.length);
+    // Local header, central directory and end record signatures.
+    expect(zip.readUInt32LE(0)).toBe(0x04034b50);
+    expect(zip.readUInt32LE(zip.length - 22)).toBe(0x06054b50);
+    expect(zip.readUInt16LE(zip.length - 22 + 10)).toBe(2);
+    const text = zip.toString("latin1");
+    expect(text).toContain("2026-11-30/2026-11-30_090000_photo2.jpg");
+    expect(text).toContain("2026-12-20/2026-12-20_100000_photo1.jpg");
+    // Stored CRC matches the original bytes.
+    const original = jpeg(1600, 1200);
+    expect(zip.readUInt32LE(14)).toBe(crc32(original));
+    expect(photoArchiveEntryName({ id: "abc-def", localDate: "2026-12-20", takenAt: Date.UTC(2026, 11, 20, 1, 2, 3) }))
+      .toBe("2026-12-20/2026-12-20_010203_abcdef.jpg");
+  });
+
+  it("notes missing objects inside the archive instead of aborting", async () => {
+    const objectStore = fakeObjectStore();
+    const metadataStore = createMemoryPhotoMetadataStore();
+    const service = createPhotoService({ objectStore, metadataStore, idFactory: () => "photo-1" });
+    const owner = account();
+    await service.upload(owner, uploadInput());
+    objectStore.objects.clear();
+    const prepared = await service.prepareArchive(owner, { babyId: "baby-1", scope: "day", date: "2026-12-20" });
+    const chunks = [];
+    const result = await service.streamArchive(prepared, async (chunk) => { chunks.push(chunk); });
+    expect(result).toMatchObject({ written: 0, skipped: 1 });
+    expect(Buffer.concat(chunks).toString("utf8")).toContain("missing-photos.txt");
+  });
+
 });
 
 describe("photo metadata stores", () => {

@@ -286,6 +286,12 @@ export function createMemoryPhotoMetadataStore(initial = []) {
         item.accountId === accountId && item.babyId === babyId && item.localDate === date))
         .map((photo) => ({ ...photo }));
     },
+    async listRange({ accountId, babyId, from, to }) {
+      return sortPhotos(photos.filter((item) =>
+        item.accountId === accountId && item.babyId === babyId &&
+        (!from || item.localDate >= from) && (!to || item.localDate <= to)))
+        .map((photo) => ({ ...photo }));
+    },
     async counts({ accountId, babyId, from, to }) {
       const counts = new Map();
       for (const photo of photos) {
@@ -377,6 +383,7 @@ export function createLocalPhotoMetadataStore(filePath) {
     insert: (photo) => mutate((store) => store.insert(photo)),
     get: (accountId, id) => read((store) => store.get(accountId, id)),
     list: (query) => read((store) => store.list(query)),
+    listRange: (query) => read((store) => store.listRange(query)),
     counts: (query) => read((store) => store.counts(query)),
     delete: (accountId, id) => mutate((store) => store.delete(accountId, id)),
     listAccount: (accountId) => read((store) => store.listAccount(accountId)),
@@ -456,6 +463,17 @@ export function createD1PhotoMetadataStore(d1Store) {
       );
       return rows.map(rowToPhoto);
     },
+    async listRange({ accountId, babyId, from, to }) {
+      const clauses = ["account_id = ?", "baby_id = ?"];
+      const params = [accountId, babyId];
+      if (from) { clauses.push("local_date >= ?"); params.push(from); }
+      if (to) { clauses.push("local_date <= ?"); params.push(to); }
+      const rows = await query(
+        `${select} WHERE ${clauses.join(" AND ")} ORDER BY local_date, taken_at, created_at, id`,
+        params,
+      );
+      return rows.map(rowToPhoto);
+    },
     async counts({ accountId, babyId, from, to }) {
       const rows = await query(
         `SELECT local_date AS date, COUNT(*) AS count FROM baby_care_photos
@@ -508,6 +526,123 @@ function assertBabyBelongs(account, babyId) {
   if (!Array.isArray(babies) || !babies.some((baby) => baby.id === babyId)) {
     throw photoError(404, "找不到这个宝宝");
   }
+}
+
+
+/**
+ * Dependency-free ZIP writer (STORE method: JPEGs are already compressed, so
+ * deflating would only burn CPU). Entries are written one photo at a time so
+ * a bulk download never holds more than one original (<=3 MB) in memory;
+ * only the small central-directory records accumulate.
+ */
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+
+export function crc32(buffer) {
+  let crc = -1;
+  for (let index = 0; index < buffer.length; index += 1) {
+    crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ buffer[index]) & 0xff];
+  }
+  return (crc ^ -1) >>> 0;
+}
+
+function dosDateTime(epochMs) {
+  const date = new Date(epochMs);
+  const year = Math.min(2107, Math.max(1980, date.getUTCFullYear()));
+  const dosDate = ((year - 1980) << 9) | ((date.getUTCMonth() + 1) << 5) | date.getUTCDate();
+  const dosTime = (date.getUTCHours() << 11) | (date.getUTCMinutes() << 5) | Math.floor(date.getUTCSeconds() / 2);
+  return { dosDate, dosTime };
+}
+
+/** Archive entry name grouped by day, e.g. 2026-12-20/2026-12-20_101530_ab12cd34.jpg */
+export function photoArchiveEntryName(photo) {
+  const time = new Date(photo.takenAt).toISOString().slice(11, 19).replace(/:/g, "");
+  const suffix = String(photo.id).replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "photo";
+  return `${photo.localDate}/${photo.localDate}_${time}_${suffix}.jpg`;
+}
+
+export function createZipWriter(write) {
+  const central = [];
+  let offset = 0;
+  async function emit(buffer) {
+    offset += buffer.length;
+    await write(buffer);
+  }
+  return {
+    async add(name, body, modifiedAt) {
+      const nameBuffer = Buffer.from(name, "utf8");
+      const crc = crc32(body);
+      const { dosDate, dosTime } = dosDateTime(modifiedAt);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4); // version needed
+      local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+      local.writeUInt16LE(0, 8); // STORE
+      local.writeUInt16LE(dosTime, 10);
+      local.writeUInt16LE(dosDate, 12);
+      local.writeUInt32LE(crc, 14);
+      local.writeUInt32LE(body.length, 18);
+      local.writeUInt32LE(body.length, 22);
+      local.writeUInt16LE(nameBuffer.length, 26);
+      local.writeUInt16LE(0, 28);
+      central.push({ nameBuffer, crc, size: body.length, dosDate, dosTime, offset });
+      await emit(local);
+      await emit(nameBuffer);
+      await emit(body);
+    },
+    async finish() {
+      const centralStart = offset;
+      for (const entry of central) {
+        const header = Buffer.alloc(46);
+        header.writeUInt32LE(0x02014b50, 0);
+        header.writeUInt16LE(20, 4);
+        header.writeUInt16LE(20, 6);
+        header.writeUInt16LE(0x0800, 8);
+        header.writeUInt16LE(0, 10);
+        header.writeUInt16LE(entry.dosTime, 12);
+        header.writeUInt16LE(entry.dosDate, 14);
+        header.writeUInt32LE(entry.crc, 16);
+        header.writeUInt32LE(entry.size, 20);
+        header.writeUInt32LE(entry.size, 24);
+        header.writeUInt16LE(entry.nameBuffer.length, 28);
+        header.writeUInt32LE(entry.offset, 42);
+        await emit(header);
+        await emit(entry.nameBuffer);
+      }
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(central.length, 8);
+      end.writeUInt16LE(central.length, 10);
+      end.writeUInt32LE(offset - centralStart, 12);
+      end.writeUInt32LE(centralStart, 16);
+      await emit(end);
+      return { entries: central.length, bytes: offset };
+    },
+  };
+}
+
+function archiveRange({ scope, month, date }) {
+  if (scope === "all") return { from: null, to: null, label: "all" };
+  if (scope === "day") {
+    if (!validLocalDate(date)) throw photoError(400, "下载日期无效");
+    return { from: date, to: date, label: date };
+  }
+  if (scope === "month") {
+    if (typeof month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw photoError(400, "下载月份无效");
+    }
+    const [year, monthNumber] = month.split("-").map(Number);
+    const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+    return { from: `${month}-01`, to: `${month}-${String(lastDay).padStart(2, "0")}`, label: month };
+  }
+  throw photoError(400, "下载范围无效");
 }
 
 export function createPhotoService({ objectStore, metadataStore, idFactory = randomUUID, clock = Date.now }) {
@@ -582,6 +717,53 @@ export function createPhotoService({ objectStore, metadataStore, idFactory = ran
       const object = await objectStore.get(key);
       if (!object) throw photoError(404, "照片文件不存在");
       return { photo: publicPhoto(photo), body: object.body, contentType: "image/jpeg" };
+    },
+
+
+    /**
+     * Resolve a bulk-download request to this account's own photos only.
+     * Scope is all photos of one baby, one calendar month, or one day.
+     */
+    async prepareArchive(account, { babyId, scope = "all", month, date } = {}) {
+      assertBabyBelongs(account, babyId);
+      const range = archiveRange({ scope, month, date });
+      const photos = await metadataStore.listRange({
+        accountId: account.id, babyId, from: range.from, to: range.to,
+      });
+      if (!photos.length) throw photoError(404, "这个范围还没有照片");
+      return {
+        photos,
+        count: photos.length,
+        totalBytes: photos.reduce((sum, photo) => sum + photo.sizeBytes, 0),
+        filename: `baby-photos-${range.label}.zip`,
+      };
+    },
+
+    /**
+     * Stream the prepared archive as a ZIP, fetching one original at a time
+     * from R2. `write` must apply backpressure (resolve when drained).
+     * Photos whose object vanished are skipped and noted in the archive
+     * instead of aborting a download that is already streaming.
+     */
+    async streamArchive(prepared, write) {
+      const zip = createZipWriter(write);
+      const skipped = [];
+      let written = 0;
+      for (const photo of prepared.photos) {
+        const object = await objectStore.get(photo.originalKey);
+        if (!object) { skipped.push(photoArchiveEntryName(photo)); continue; }
+        await zip.add(photoArchiveEntryName(photo), object.body, photo.takenAt);
+        written += 1;
+      }
+      if (skipped.length) {
+        await zip.add(
+          "missing-photos.txt",
+          Buffer.from(`以下照片文件在存储中缺失，未包含在本压缩包内：\n${skipped.join("\n")}\n`, "utf8"),
+          Date.now(),
+        );
+      }
+      const { bytes } = await zip.finish();
+      return { written, skipped: skipped.length, bytes };
     },
 
     async deletePhoto(account, id) {

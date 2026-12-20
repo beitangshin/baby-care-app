@@ -177,6 +177,7 @@ function corsHeaders(request) {
     "Access-Control-Allow-Credentials": "true",
     "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Accept, X-Baby-Care-Base-Revision",
+    "Access-Control-Expose-Headers": "Content-Disposition, X-Photo-Count",
     Vary: "Origin",
   };
 }
@@ -347,6 +348,48 @@ const server = createServer(async (request, response) => {
           to: url.searchParams.get("to") ?? "",
         });
         return sendJson(response, 200, { counts });
+      }
+
+      if (pathname === "/api/photos/archive" && ["GET", "HEAD"].includes(request.method)) {
+        // Bulk download of stored originals as a streamed ZIP. Same session
+        // auth as every photo route, so the same account on another device
+        // or in the Capacitor shell (native origin + cross-site cookie)
+        // sees and downloads exactly its own photos.
+        const prepared = await photoService.prepareArchive(account, {
+          babyId: url.searchParams.get("babyId") ?? "",
+          scope: url.searchParams.get("scope") ?? "all",
+          month: url.searchParams.get("month") ?? undefined,
+          date: url.searchParams.get("date") ?? undefined,
+        });
+        const headers = {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="${prepared.filename}"`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-Photo-Count": String(prepared.count),
+        };
+        if (request.method === "HEAD") {
+          response.writeHead(200, headers);
+          return response.end();
+        }
+        response.writeHead(200, headers);
+        const write = (chunk) => new Promise((resolveWrite, rejectWrite) => {
+          if (response.destroyed || response.writableEnded) {
+            rejectWrite(new Error("download aborted"));
+            return;
+          }
+          if (response.write(chunk)) resolveWrite();
+          else response.once("drain", resolveWrite);
+        });
+        try {
+          await photoService.streamArchive(prepared, write);
+        } catch {
+          // Headers are already sent; the only honest signal left is to cut
+          // the stream so the client sees an incomplete download.
+          response.destroy();
+          return undefined;
+        }
+        return response.end();
       }
       if (pathname === "/api/photos" && request.method === "GET") {
         const photos = await photoService.list(account, {

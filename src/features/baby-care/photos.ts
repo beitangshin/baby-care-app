@@ -255,6 +255,129 @@ export async function fetchPhotoBlob(id: string, variant: "original" | "thumbnai
   return response.blob();
 }
 
+
+export type PhotoArchiveScope = "all" | "month" | "day";
+
+export interface PhotoArchiveRequest {
+  babyId: string;
+  scope: PhotoArchiveScope;
+  month?: string;
+  date?: string;
+}
+
+export function photoArchivePath(request: PhotoArchiveRequest): string {
+  const query = new URLSearchParams({ babyId: request.babyId, scope: request.scope });
+  if (request.scope === "month" && request.month) query.set("month", request.month);
+  if (request.scope === "day" && request.date) query.set("date", request.date);
+  return `/api/photos/archive?${query}`;
+}
+
+export function archiveFilenameFromDisposition(header: string | null, fallback: string): string {
+  const match = header?.match(/filename="?([^";]+)"?/i);
+  const name = match?.[1]?.trim();
+  return name && /^[\w.-]+$/.test(name) ? name : fallback;
+}
+
+async function archiveError(response: Response): Promise<Error> {
+  const payload = await response.json().catch(() => null) as { error?: string } | null;
+  return new Error(payload?.error ?? "照片下载失败，请稍后重试");
+}
+
+function saveBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/**
+ * Download stored originals as one ZIP. The session cookie is the only
+ * credential, so the same account signed in on another phone/browser (or
+ * the Capacitor shell) downloads the same photos.
+ *
+ * Same-origin (web/PWA): after a HEAD check for auth/count, hand the GET to
+ * the browser's own download manager, which streams to disk — iOS Safari
+ * saves it to Files and a huge archive never sits in page memory.
+ * Cross-origin (Capacitor): a plain navigation would not carry the
+ * cross-site session cookie, so fetch with credentials, report progress,
+ * then offer the file through the share sheet / download attribute.
+ */
+export async function downloadPhotoArchive(
+  request: PhotoArchiveRequest,
+  onProgress?: (receivedBytes: number) => void,
+): Promise<{ count: number; filename: string }> {
+  const path = photoArchivePath(request);
+  let head: Response;
+  try {
+    head = await fetch(`${API_BASE}${path}`, { method: "HEAD", credentials: "include" });
+  } catch {
+    throw new Error("照片下载连接失败，请检查网络后重试");
+  }
+  if (!head.ok) throw await archiveError(head);
+  const count = Number(head.headers.get("X-Photo-Count") ?? 0);
+  const filename = archiveFilenameFromDisposition(
+    head.headers.get("Content-Disposition"),
+    `baby-photos-${request.scope}.zip`,
+  );
+
+  if (!API_BASE) {
+    const anchor = document.createElement("a");
+    anchor.href = path;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return { count, filename };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      credentials: "include",
+      headers: { Accept: "application/zip" },
+    });
+  } catch {
+    throw new Error("照片下载连接失败，请检查网络后重试");
+  }
+  if (!response.ok) throw await archiveError(response);
+
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.length;
+        onProgress?.(received);
+      }
+    }
+  }
+  const blob = new Blob(chunks as BlobPart[], { type: "application/zip" });
+  const file = new File([blob], filename, { type: "application/zip" });
+  const shareNavigator = navigator as Navigator & {
+    canShare?: (data: { files: File[] }) => boolean;
+    share?: (data: { files: File[]; title?: string }) => Promise<void>;
+  };
+  if (shareNavigator.canShare?.({ files: [file] }) && shareNavigator.share) {
+    try {
+      await shareNavigator.share({ files: [file], title: filename });
+      return { count, filename };
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return { count, filename };
+      // Fall through to the download attribute.
+    }
+  }
+  saveBlob(blob, filename);
+  return { count, filename };
+}
+
 export function deletePhoto(id: string): Promise<{ ok: true }> {
   return requestJson(`/api/photos/${encodeURIComponent(id)}`, { method: "DELETE" });
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  deletePhoto, fetchDayPhotos, fetchPhotoBlob, fetchPhotoStatus, processAndUploadPhoto,
+  deletePhoto, downloadPhotoArchive, fetchDayPhotos, fetchPhotoBlob, fetchPhotoStatus, processAndUploadPhoto,
   type PhotoMetadata, type PhotoStatus,
 } from "./photos";
 
@@ -58,6 +58,7 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
   const [loadError, setLoadError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [viewer, setViewer] = useState<PhotoMetadata | null>(null);
   const [localFeedback, setLocalFeedback] = useState<Feedback | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -128,6 +129,20 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
     }
   };
 
+
+  const handleDownloadDay = async () => {
+    if (downloading || !photos.length) return;
+    setDownloading(true);
+    try {
+      const result = await downloadPhotoArchive({ babyId, scope: "day", date });
+      report({ kind: "status", message: `已开始下载当天 ${result.count} 张照片原图（${result.filename}）。` });
+    } catch (error) {
+      report({ kind: "error", message: errorText(error) });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   const handleDelete = async (photo: PhotoMetadata) => {
     if (deletingId) return;
     if (!window.confirm(`删除 ${photo.localDate} 的这张照片？此操作不可恢复。`)) return;
@@ -169,6 +184,15 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
   return <section className="photo-wall" aria-label="当天照片">
     <div className="photo-wall-heading">
       <h3>照片{photos.length ? ` · ${photos.length} 张` : ""}</h3>
+      <span className="photo-wall-actions">
+      {photos.length > 0 && <button
+        className="button button-small button-secondary"
+        type="button"
+        disabled={downloading}
+        onClick={() => void handleDownloadDay()}
+      >
+        {downloading ? "准备中…" : "下载当天原图"}
+      </button>}
       <button
         className="button button-small button-secondary"
         type="button"
@@ -177,6 +201,7 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
       >
         {uploadProgress ? `上传中 ${uploadProgress.done}/${uploadProgress.total}` : "添加照片"}
       </button>
+      </span>
       <input
         ref={fileInputRef}
         className="photo-file-input"

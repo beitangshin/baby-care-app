@@ -2521,3 +2521,6 @@ button.calendar-grid__day {
   .calendar-photo-count { font-size: 0.58rem; }
 }
 .photo-wall-feedback { margin: 0 0 0.75rem; }
+
+.photo-wall-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; justify-content: flex-end; }
+.photo-archive-button { margin: 0 0 0.8rem; }

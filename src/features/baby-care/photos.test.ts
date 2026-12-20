@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  assignPhotoDate, parseExifDateTime, photoCountForDate, resizeDimensions,
+  archiveFilenameFromDisposition, assignPhotoDate, parseExifDateTime, photoArchivePath,
+  photoCountForDate, resizeDimensions,
 } from "./photos";
 
 /** Build a minimal JPEG whose EXIF block carries DateTimeOriginal + offset. */
@@ -97,5 +98,24 @@ describe("photo sizing and counts", () => {
     expect(photoCountForDate(counts, "2026-12-20")).toBe(12);
     expect(photoCountForDate(counts, "2026-12-21")).toBe(0);
     expect(photoCountForDate(counts, "2026-12-22")).toBe(0);
+  });
+});
+
+describe("photo archive download", () => {
+  it("builds scoped archive paths", () => {
+    expect(photoArchivePath({ babyId: "baby 1", scope: "all" }))
+      .toBe("/api/photos/archive?babyId=baby+1&scope=all");
+    expect(photoArchivePath({ babyId: "b", scope: "month", month: "2026-12" }))
+      .toBe("/api/photos/archive?babyId=b&scope=month&month=2026-12");
+    expect(photoArchivePath({ babyId: "b", scope: "day", date: "2026-12-20" }))
+      .toBe("/api/photos/archive?babyId=b&scope=day&date=2026-12-20");
+  });
+
+  it("reads a safe filename from Content-Disposition", () => {
+    expect(archiveFilenameFromDisposition('attachment; filename="baby-photos-all.zip"', "fallback.zip"))
+      .toBe("baby-photos-all.zip");
+    expect(archiveFilenameFromDisposition('attachment; filename="../evil.zip"', "fallback.zip"))
+      .toBe("fallback.zip");
+    expect(archiveFilenameFromDisposition(null, "fallback.zip")).toBe("fallback.zip");
   });
 });

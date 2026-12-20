@@ -58,3 +58,5 @@ Render Free services spin down after 15 minutes idle and may take about a minute
 ## Scope
 
 This package intentionally contains only baby-care functionality. Local development defaults to the atomic JSON snapshot in `data/baby-care.json`, with IndexedDB as a visible offline fallback if the local API is unavailable. Production requires Cloudflare D1 and does not fall back to a browser-local copy on API failure. All dates are converted using the configured IANA time zone, including daylight-saving transitions.
+
+照片可按当天、本月或全部批量下载存储原图（2048px）ZIP；同一账号在其他设备登录后也可查看和下载。
