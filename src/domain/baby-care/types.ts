@@ -43,7 +43,7 @@ export interface CareEvent {
   localTime: string;
   timeZone: string;
   durationMinutes: number | null;
-  /** Wake-up / end time for sleep, pumping (and feeding); durationMinutes is derived from it when set. */
+  /** Wake-up / end time for sleep (and feeding); durationMinutes is derived from it when set. Legacy pumping records may still carry one; it is ignored in display/stats. */
   endedAt: number | null;
   /** Structured feeding details; null when not recorded or not applicable. */
   feedingMethod: FeedingMethod | null;

@@ -21,45 +21,40 @@ function handoffEvent(partial: Partial<HandoffEvent>): HandoffEvent {
 }
 
 describe("pumping handoff", () => {
-  it("reports an ongoing pumping session and today's totals", () => {
+  it("shows only the latest pumping start time, with no ongoing state or totals", () => {
     const handoff = buildHandoff(
       [
         handoffEvent({
           startsAt: NOW - 3 * 3_600_000, localTime: "09:00",
           endedAt: NOW - 3 * 3_600_000 + 20 * 60_000, durationMinutes: 20,
-          side: "both", amountMl: 80,
+          side: "both", amountMl: 80, note: "双侧 80ml",
         }),
         handoffEvent({ startsAt: NOW - 15 * 60_000, localTime: "11:45" }),
       ],
       NOW,
       TODAY,
     );
-    expect(handoff.ongoingPumping?.localTime).toBe("11:45");
-    expect(handoff.todayPumpingCount).toBe(2);
-    expect(handoff.todayPumpingMinutes).toBe(20);
-    expect(handoff.todayPumpingMl).toBe(80);
-    expect(formatCareDetail(handoff.latest.pumping!)).toBe("");
+    expect(handoff.latest.pumping?.localTime).toBe("11:45");
+    expect(handoff).not.toHaveProperty("ongoingPumping");
+    expect(handoff).not.toHaveProperty("todayPumpingCount");
+    expect(handoff).not.toHaveProperty("todayPumpingMinutes");
+    expect(handoff).not.toHaveProperty("todayPumpingMl");
   });
 
-  it("treats a pumping session forgotten for over 6 hours as finished", () => {
-    const handoff = buildHandoff(
-      [handoffEvent({ startsAt: NOW - 7 * 3_600_000, localTime: "05:00" })],
-      NOW,
-      TODAY,
-    );
-    expect(handoff.ongoingPumping).toBeNull();
-    expect(handoff.latest.pumping?.localTime).toBe("05:00");
-  });
-
-  it("formats side, amount and duration for a finished session", () => {
+  it("never shows side, amount or duration for pumping, even on legacy records", () => {
     expect(formatCareDetail(handoffEvent({
       side: "left", amountMl: 60, durationMinutes: 25,
-    }))).toBe("左侧 · 60 ml · 25 分钟");
+      endedAt: NOW + 25 * 60_000, note: "左侧 60ml",
+    }))).toBe("");
+    // Other categories keep their structured detail.
+    expect(formatCareDetail(handoffEvent({
+      category: "sleep", durationMinutes: 90,
+    }))).toBe("1 小时 30 分钟");
   });
 });
 
 describe("pumping trends", () => {
-  it("aggregates pumping count, minutes and ml without touching other totals", () => {
+  it("excludes pumping from statistics without touching other totals", () => {
     const base: TrendEvent = {
       category: "pumping", startsAt: NOW - 3_600_000, localDate: TODAY,
       amountMl: null, durationMinutes: null, deletedAt: null,
@@ -76,13 +71,15 @@ describe("pumping trends", () => {
       7,
       NOW,
     );
-    expect(trends.pumpingCount).toBe(2);
-    expect(trends.pumpingMinutes).toBe(50);
-    expect(trends.pumpingMl).toBe(180);
+    expect(trends).not.toHaveProperty("pumpingCount");
+    expect(trends).not.toHaveProperty("pumpingMinutes");
+    expect(trends).not.toHaveProperty("pumpingMl");
+    expect(trends).not.toHaveProperty("avgPumpingCount");
+    expect(trends).not.toHaveProperty("avgPumpingMinutes");
+    expect(trends.days.at(-1)).not.toHaveProperty("pumpingMinutes");
     expect(trends.feedingCount).toBe(1);
     expect(trends.feedingMl).toBe(50);
     expect(trends.sleepMinutes).toBe(600);
-    expect(trends.days.at(-1)?.pumpingCount).toBe(1);
   });
 });
 
@@ -100,19 +97,39 @@ describe("pumping records in the service", () => {
     return { service, baby };
   }
 
-  it("starts with one tap and ends across midnight with derived duration", async () => {
+  it("records one pumping event at its start time with no duration or structured fields", async () => {
+    const { service, baby } = await makeService();
+    // Exactly what the single-tap quick-log sends.
+    const event = await service.addEvent({
+      babyId: baby.id, category: "pumping",
+      startsAt: NOW, localDate: TODAY, localTime: "12:00",
+      completed: true,
+    });
+    expect(event).toMatchObject({
+      category: "pumping", startsAt: NOW, localTime: "12:00",
+      durationMinutes: null, endedAt: null, side: null, amountMl: null,
+    });
+    // Details the parents care about go in the note.
+    const noted = await service.updateEvent(event.id, { note: "双侧，约 80ml" });
+    expect(noted.note).toBe("双侧，约 80ml");
+    expect(noted.durationMinutes).toBeNull();
+    expect(noted.endedAt).toBeNull();
+  });
+
+  it("still accepts legacy/old-client pumping payloads instead of breaking them", async () => {
     const { service, baby } = await makeService();
     const started = await service.addEvent({
       babyId: baby.id, category: "pumping",
       startsAt: Date.UTC(2026, 11, 20, 23, 50), localDate: TODAY, localTime: "23:50",
       completed: true,
     });
+    // An old cached client tapping “吸完了” sends endedAt; it must not error.
     const ended = await service.updateEvent(started.id, {
       endedAt: Date.UTC(2026, 11, 21, 0, 20), completed: true,
     });
-    expect(ended.durationMinutes).toBe(30);
-    const edited = await service.updateEvent(started.id, { side: "both", amountMl: 90 });
-    expect(edited).toMatchObject({ side: "both", amountMl: 90, durationMinutes: 30 });
+    expect(ended.category).toBe("pumping");
+    // …but the new display/stats ignore that duration entirely.
+    expect(formatCareDetail(ended)).toBe("");
   });
 
   it("rejects feeding-only fields on pumping and pumping fields elsewhere", async () => {
@@ -122,10 +139,6 @@ describe("pumping records in the service", () => {
       .rejects.toThrow("喂养方式只能用于喂养记录");
     await expect(service.addEvent({ ...base, category: "diaper", amountMl: 80 }))
       .rejects.toThrow("奶量只能用于喂养或吸奶记录");
-    await expect(service.addEvent({
-      ...base, category: "pumping",
-      startsAt: NOW, endedAt: NOW - 60_000,
-    })).rejects.toThrow("结束时间必须晚于开始时间");
   });
 });
 
@@ -139,7 +152,7 @@ describe("snapshot compatibility", () => {
     localDate: TODAY, localTime: "12:00", timeZone: "UTC",
     durationMinutes: 20, endedAt: NOW + 20 * 60_000,
     feedingMethod: null, side: "both", amountMl: 80, diaperKind: null,
-    note: null, completed: true, recurrence: null, occurrenceId: null,
+    note: "双侧 80ml", completed: true, recurrence: null, occurrenceId: null,
     createdAt: 1, updatedAt: 1, deletedAt: null,
   };
   const snapshot = {
@@ -148,9 +161,15 @@ describe("snapshot compatibility", () => {
     settings: { timeZone: "UTC", weekStartsOn: 1, remindersEnabled: true, updatedAt: 1 },
   };
 
-  it("loads a snapshot containing pumping events", () => {
+  it("loads a legacy pumping record with duration and shows start time + note only", () => {
     const loaded = migrateBabyCareSnapshot(structuredClone(snapshot));
-    expect(loaded?.events[0]?.category).toBe("pumping");
+    const loadedEvent = loaded?.events[0];
+    expect(loadedEvent?.category).toBe("pumping");
+    expect(loadedEvent?.localTime).toBe("12:00");
+    expect(loadedEvent?.note).toBe("双侧 80ml");
+    expect(formatCareDetail(loadedEvent!)).toBe("");
+    const handoff = buildHandoff(loaded!.events, NOW + 3_600_000, TODAY);
+    expect(handoff.latest.pumping?.localTime).toBe("12:00");
   });
 
   it("preserves unknown future categories instead of dropping the snapshot", () => {

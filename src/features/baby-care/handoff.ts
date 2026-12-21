@@ -25,11 +25,6 @@ export interface BabyCareHandoff<T extends HandoffEvent> {
   todayFeedingMl: number;
   /** Latest sleep with no wake-up recorded yet (within 18h), if any. */
   ongoingSleep: T | null;
-  /** Latest pumping session with no end recorded yet (within 6h), if any. */
-  ongoingPumping: T | null;
-  todayPumpingCount: number;
-  todayPumpingMinutes: number;
-  todayPumpingMl: number;
 }
 
 const CATEGORIES: CareEventCategory[] = ["feeding", "pumping", "sleep", "diaper", "medicine", "note"];
@@ -65,7 +60,6 @@ export function buildHandoff<T extends HandoffEvent>(
   const todayEvents = active.filter((event) => event.localDate === todayDate);
 
   const todayFeedings = todayEvents.filter((event) => event.category === "feeding");
-  const todayPumpings = todayEvents.filter((event) => event.category === "pumping");
   const ongoing = (category: CareEventCategory, windowMs: number): T | null => {
     const event = latest[category];
     return event && event.endedAt == null && event.durationMinutes == null &&
@@ -79,14 +73,6 @@ export function buildHandoff<T extends HandoffEvent>(
     todayFeedingCount: todayFeedings.length,
     todayFeedingMl: todayFeedings.reduce((sum, event) => sum + (event.amountMl ?? 0), 0),
     ongoingSleep: ongoing("sleep", 18 * 60 * 60_000),
-    // A pumping session forgotten for over 6h is treated as finished so the
-    // button can start a fresh session instead of ending a stale one.
-    ongoingPumping: ongoing("pumping", 6 * 60 * 60_000),
-    todayPumpingCount: todayPumpings.length,
-    todayPumpingMinutes: todayPumpings.reduce((sum, event) => sum +
-      (event.durationMinutes ??
-        (event.endedAt != null ? Math.max(0, Math.round((event.endedAt - event.startsAt) / 60_000)) : 0)), 0),
-    todayPumpingMl: todayPumpings.reduce((sum, event) => sum + (event.amountMl ?? 0), 0),
   };
 }
 
@@ -121,6 +107,9 @@ export const DIAPER_KIND_LABELS: Record<DiaperKind, string> = {
 
 /** One-line structured summary, e.g. "奶瓶 · 120 ml" or "亲喂 · 左侧 · 20 分钟". */
 export function formatCareDetail(event: HandoffEvent): string {
+  // Pumping is a plain start-time event; any side/amount/duration on legacy
+  // records stays in storage but is not shown (details go in the note).
+  if (event.category === "pumping") return "";
   const parts: string[] = [];
   if (event.feedingMethod) parts.push(FEEDING_METHOD_LABELS[event.feedingMethod]);
   if (event.side) parts.push(FEED_SIDE_LABELS[event.side]);

@@ -363,7 +363,7 @@ export class BabyCareService {
         if (update.side === undefined) candidate.side = null;
         if (update.amountMl === undefined) candidate.amountMl = null;
         if (update.diaperKind === undefined) candidate.diaperKind = null;
-        if (update.endedAt === undefined && update.category !== "sleep" && update.category !== "feeding" && update.category !== "pumping") candidate.endedAt = null;
+        if (update.endedAt === undefined && update.category !== "sleep" && update.category !== "feeding") candidate.endedAt = null;
       }
       assertCareEvent(candidate);
       if (update.localDate || update.localTime || update.timeZone) {
