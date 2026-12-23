@@ -44,11 +44,12 @@ function PhotoImage({ photo, variant, className }: {
  * the browser and assigned to their EXIF day when available, so a batch
  * picked from the camera roll can land on several calendar days at once.
  */
-export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPhotosChanged, onFeedback }: {
+export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, onStatusChange, onPhotosChanged, onFeedback }: {
   babyId: string;
   date: string;
   timeZone: string;
   status: PhotoStatus | null;
+  readOnly?: boolean;
   onStatusChange: (status: PhotoStatus) => void;
   onPhotosChanged: () => void;
   onFeedback: (feedback: Feedback) => void;
@@ -207,16 +208,16 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
       >
         {downloading ? "准备中…" : "下载当天原图"}
       </button>}
-      <button
+      {!readOnly && <button
         className="button button-small button-secondary"
         type="button"
         disabled={uploadProgress !== null}
         onClick={() => fileInputRef.current?.click()}
       >
         {uploadProgress ? `上传中 ${uploadProgress.done}/${uploadProgress.total}` : "添加照片"}
-      </button>
+      </button>}
       </span>
-      <input
+      {!readOnly && <input
         ref={fileInputRef}
         className="photo-file-input"
         type="file"
@@ -224,9 +225,9 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
         multiple
         aria-label="选择要上传的照片，可多选"
         onChange={(event) => void handleFiles(event.target.files)}
-      />
+      />}
     </div>
-    <p className="muted-copy photo-wall-hint">可多选，想传多少传多少；有拍摄时间的照片会自动归到拍摄那天，没有的归到这一天。</p>
+    {!readOnly && <p className="muted-copy photo-wall-hint">可多选，想传多少传多少；有拍摄时间的照片会自动归到拍摄那天，没有的归到这一天。</p>}
     {localFeedback && <p className={`feedback ${localFeedback.kind} photo-wall-feedback`} role={localFeedback.kind === "error" ? "alert" : "status"}>{localFeedback.message}</p>}
     {loading ? <p className="muted-copy">正在加载照片…</p>
       : loadError ? <p className="photo-wall-error" role="alert">{loadError}<button className="button button-small" type="button" onClick={() => void refresh()}>重试</button></p>
@@ -240,7 +241,7 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
             >
               <PhotoImage photo={photo} variant="thumbnail" />
             </button>
-            <button
+            {!readOnly && <button
               className="photo-delete-button"
               type="button"
               aria-label="删除这张照片"
@@ -248,16 +249,16 @@ export function PhotoWall({ babyId, date, timeZone, status, onStatusChange, onPh
               onClick={() => void handleDelete(photo)}
             >
               {deletingId === photo.id ? "…" : "删除"}
-            </button>
+            </button>}
           </figure>)}
         </div>
-      : <p className="empty-state photo-empty">这一天还没有照片，点“添加照片”留住宝宝今天的样子。</p>}
+      : <p className="empty-state photo-empty">{readOnly ? "这一天还没有照片。" : "这一天还没有照片，点“添加照片”留住宝宝今天的样子。"}</p>}
     {viewer && <div className="photo-viewer" role="dialog" aria-modal="true" aria-label={`${viewer.localDate} 的照片大图`}>
       <div className="photo-viewer-bar">
         <span>{viewer.localDate}</span>
         <span className="photo-viewer-actions">
           <button className="button button-small button-secondary" type="button" disabled={downloadingOriginal} onClick={() => void handleDownloadOriginal(viewer)}>{downloadingOriginal ? "下载中…" : "下载原图"}</button>
-          <button className="button button-small button-danger" type="button" disabled={deletingId !== null} onClick={() => void handleDelete(viewer)}>删除</button>
+          {!readOnly && <button className="button button-small button-danger" type="button" disabled={deletingId !== null} onClick={() => void handleDelete(viewer)}>删除</button>}
           <button className="icon-button" type="button" aria-label="关闭大图" onClick={() => setViewer(null)}>×</button>
         </span>
       </div>

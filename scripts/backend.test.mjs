@@ -53,8 +53,9 @@ describe("sync base-revision check", () => {
 });
 
 import {
-  authenticate, createAccount, createSession, deleteAccount, deleteSession, emptyDb,
-  findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
+  authenticate, clearViewerPassword, createAccount, createSession, deleteAccount, deleteSession,
+  emptyDb, findSession, findSessionAccount, hasViewerPassword, normalizeDb, parseSessionCookie,
+  sessionCookie, setViewerPassword,
 } from "./auth.mjs";
 
 const migrate = (value) => (value && value.schemaVersion === 1 ? value : null);
@@ -84,7 +85,7 @@ describe("accounts and sessions", () => {
   it("authenticates only with the correct password", () => {
     const db = emptyDb();
     const { account } = createAccount(db, "mom", "password-123");
-    expect(authenticate(db, "MOM", "password-123")?.id).toBe(account.id);
+    expect(authenticate(db, "MOM", "password-123")).toEqual({ account, role: "owner" });
     expect(authenticate(db, "mom", "wrong-password")).toBeNull();
     expect(authenticate(db, "nobody", "password-123")).toBeNull();
     expect(account.passwordHash).not.toContain("password-123");
@@ -129,4 +130,124 @@ describe("delete account", () => {
     expect(authenticate(db, "mom", "password-123")).toBeNull();
     expect(deleteAccount(db, mom.id)).toBe(false);
   });
+});
+
+describe("viewer (read-only) password", () => {
+  it("logs in as viewer with the viewer password and owner with the main password", () => {
+    const db = emptyDb();
+    const { account } = createAccount(db, "mom", "password-123");
+    expect(hasViewerPassword(account)).toBe(false);
+    setViewerPassword(db, account, "viewer-pass-1");
+    expect(hasViewerPassword(account)).toBe(true);
+    expect(account.viewerPasswordHash).not.toContain("viewer-pass-1");
+    expect(authenticate(db, "mom", "password-123")?.role).toBe("owner");
+    expect(authenticate(db, "mom", "viewer-pass-1")).toEqual({ account, role: "viewer" });
+    expect(authenticate(db, "mom", "wrong-password")).toBeNull();
+    const token = createSession(db, account.id, 1_000, "viewer");
+    expect(findSession(db, token, 2_000)).toEqual({ account, role: "viewer" });
+  });
+
+  it("rejects a viewer password equal to the main password or too short", () => {
+    const db = emptyDb();
+    const { account } = createAccount(db, "mom", "password-123");
+    expect(() => setViewerPassword(db, account, "password-123")).toThrow("不能与登录密码相同");
+    expect(() => setViewerPassword(db, account, "short")).toThrow("至少 8 位");
+    expect(hasViewerPassword(account)).toBe(false);
+  });
+
+  it("clearing the viewer password blocks viewer login and revokes viewer sessions", () => {
+    const db = emptyDb();
+    const { account } = createAccount(db, "mom", "password-123");
+    setViewerPassword(db, account, "viewer-pass-1");
+    const viewerToken = createSession(db, account.id, 1_000, "viewer");
+    const ownerToken = createSession(db, account.id, 1_000, "owner");
+    clearViewerPassword(db, account);
+    expect(hasViewerPassword(account)).toBe(false);
+    expect(authenticate(db, "mom", "viewer-pass-1")).toBeNull();
+    expect(findSession(db, viewerToken, 2_000)).toBeNull();
+    expect(findSession(db, ownerToken, 2_000)?.role).toBe("owner");
+  });
+
+  it("treats legacy sessions without a role as owner and survives a db round-trip", () => {
+    const db = emptyDb();
+    const { account } = createAccount(db, "mom", "password-123");
+    setViewerPassword(db, account, "viewer-pass-1");
+    const token = createSession(db, account.id, 1_000);
+    delete db.sessions[0].role;
+    expect(findSession(db, token, 2_000)?.role).toBe("owner");
+    const roundTripped = normalizeDb(JSON.parse(JSON.stringify(db)), migrate);
+    expect(authenticate(roundTripped, "mom", "viewer-pass-1")?.role).toBe("viewer");
+    expect(findSession(roundTripped, token, 2_000)?.role).toBe("owner");
+  });
+});
+
+describe("viewer mode over HTTP", () => {
+  it("viewer can read and download but every write is 403", async () => {
+    const { spawn } = await import("node:child_process");
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "baby-care-viewer-"));
+    const child = spawn(process.execPath, ["scripts/baby-care-data-server.mjs"], {
+      cwd: new URL("..", import.meta.url).pathname,
+      env: { ...process.env, PORT: "0", HOST: "127.0.0.1", BABY_CARE_DATA_FILE: join(dir, "data.json"), BABY_CARE_PHOTO_METADATA_FILE: join(dir, "photos.json"), D1_ACCOUNT_ID: "", D1_DATABASE_ID: "", D1_API_TOKEN: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      const base = await new Promise((resolveBase, rejectBase) => {
+        let buffer = "";
+        child.stdout.on("data", (chunk) => {
+          buffer += chunk;
+          const match = buffer.match(/127\.0\.0\.1:(\d+)/);
+          if (match) resolveBase(`http://127.0.0.1:${match[1]}`);
+        });
+        child.on("exit", () => rejectBase(new Error("server exited early")));
+        setTimeout(() => rejectBase(new Error("server start timeout")), 10_000);
+      });
+      const call = async (path, { method = "GET", cookie, body } = {}) => {
+        const response = await fetch(`${base}${path}`, {
+          method,
+          headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: response.status, json: await response.json().catch(() => null), cookie: response.headers.get("set-cookie")?.split(";")[0] };
+      };
+      const registered = await call("/api/auth/register", { method: "POST", body: { username: "mom", password: "password-123" } });
+      expect(registered.status).toBe(201);
+      expect(registered.json).toMatchObject({ role: "owner", hasViewerPassword: false });
+      const owner = registered.cookie;
+      expect((await call("/api/auth/viewer-password", { method: "POST", cookie: owner, body: { password: "password-123" } })).status).toBe(400);
+      const setViewer = await call("/api/auth/viewer-password", { method: "POST", cookie: owner, body: { password: "viewer-pass-1" } });
+      expect(setViewer.json).toMatchObject({ ok: true, hasViewerPassword: true });
+
+      const viewerLogin = await call("/api/auth/login", { method: "POST", body: { username: "mom", password: "viewer-pass-1" } });
+      expect(viewerLogin.status).toBe(200);
+      expect(viewerLogin.json).toMatchObject({ role: "viewer", hasViewerPassword: false });
+      const viewer = viewerLogin.cookie;
+      const status = await call("/api/auth/status", { cookie: viewer });
+      expect(status.json).toMatchObject({ authenticated: true, role: "viewer", hasViewerPassword: false });
+
+      expect((await call("/api/baby-care", { cookie: viewer })).status).toBe(200);
+      expect((await call("/api/photos/status", { cookie: viewer })).status).toBe(200);
+      // Photo downloads stay available to viewers (503 here only because
+      // photo storage is unconfigured in this test, never 403).
+      expect((await call("/api/photos/archive?babyId=x&scope=all", { cookie: viewer })).status).not.toBe(403);
+      expect((await call("/api/baby-care", { method: "PUT", cookie: viewer, body: snapshot })).status).toBe(403);
+      expect((await call("/api/baby-care", { method: "DELETE", cookie: viewer })).status).toBe(403);
+      expect((await call("/api/admin/import-local", { method: "POST", cookie: viewer, body: snapshot })).status).toBe(403);
+      expect((await call("/api/photos", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
+      expect((await call("/api/photos/merge", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
+      expect((await call("/api/photos/some-id", { method: "DELETE", cookie: viewer })).status).toBe(403);
+      expect((await call("/api/auth/viewer-password", { method: "POST", cookie: viewer, body: { password: "viewer-pass-2" } })).status).toBe(403);
+      expect((await call("/api/auth/viewer-password", { method: "DELETE", cookie: viewer })).status).toBe(403);
+      expect((await call("/api/auth/account", { method: "DELETE", cookie: viewer, body: { password: "viewer-pass-1" } })).status).toBe(403);
+      expect((await call("/api/auth/logout", { method: "POST", cookie: viewer, body: {} })).status).toBe(200);
+
+      expect((await call("/api/auth/viewer-password", { method: "DELETE", cookie: owner })).json).toMatchObject({ hasViewerPassword: false });
+      expect((await call("/api/auth/login", { method: "POST", body: { username: "mom", password: "viewer-pass-1" } })).status).toBe(401);
+    } finally {
+      child.kill();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

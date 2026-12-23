@@ -5,14 +5,14 @@ import { IndexedDbBabyCareRepository, MemoryBabyCareRepository } from "../domain
 import { RemoteBabyCareRepository } from "../domain/baby-care/remoteStorage";
 import type { BabyCareRepository } from "../domain/baby-care/types";
 import { createBrowserAlarmHooks } from "./babyCareAlarms";
-import { deleteAccount, fetchAuthStatus, login, logout, register, type AuthStatus } from "./auth";
+import { deleteAccount, fetchAuthStatus, login, logout, register, type AuthResult, type AuthRole, type AuthStatus } from "./auth";
 
 function createLocalRepository(): BabyCareRepository {
   try { return new IndexedDbBabyCareRepository(); }
   catch { return new MemoryBabyCareRepository(); }
 }
 
-function LoginScreen({ status, onAuthenticated }: { status: AuthStatus; onAuthenticated: (username: string) => void }) {
+function LoginScreen({ status, onAuthenticated }: { status: AuthStatus; onAuthenticated: (result: AuthResult) => void }) {
   const [mode, setMode] = useState<"login" | "register">(status.needsSetup ? "register" : "login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -25,8 +25,7 @@ function LoginScreen({ status, onAuthenticated }: { status: AuthStatus; onAuthen
     setError(null);
     try {
       if (mode === "register") {
-        const result = await register(username, password);
-        onAuthenticated(result.username);
+        onAuthenticated(await register(username, password));
       } else {
         onAuthenticated(await login(username, password));
       }
@@ -78,6 +77,8 @@ export function App() {
   const [syncLabel, setSyncLabel] = useState("家庭共享");
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [username, setUsername] = useState<string | null>(null);
+  const [role, setRole] = useState<AuthRole>("owner");
+  const [hasViewerPassword, setHasViewerPassword] = useState(false);
 
   const startService = useCallback(async () => {
     let repository: BabyCareRepository;
@@ -106,6 +107,8 @@ export function App() {
         setAuthStatus(status);
         if (status.authenticated) {
           setUsername(status.username);
+          setRole(status.role ?? "owner");
+          setHasViewerPassword(status.hasViewerPassword);
           await startService();
         }
       } catch (reason) {
@@ -122,8 +125,10 @@ export function App() {
     return () => { active = false; };
   }, [startService]);
 
-  const handleAuthenticated = useCallback(async (name: string) => {
-    setUsername(name);
+  const handleAuthenticated = useCallback(async (result: AuthResult) => {
+    setUsername(result.username);
+    setRole(result.role);
+    setHasViewerPassword(result.hasViewerPassword);
     setError(null);
     try {
       await startService();
@@ -136,14 +141,18 @@ export function App() {
     await deleteAccount(password);
     setService(null);
     setUsername(null);
-    setAuthStatus(await fetchAuthStatus().catch(() => ({ authenticated: false, username: null, needsSetup: false, hasLegacyData: false })));
+    setRole("owner");
+    setHasViewerPassword(false);
+    setAuthStatus(await fetchAuthStatus().catch(() => ({ authenticated: false, username: null, role: null, hasViewerPassword: false, needsSetup: false, hasLegacyData: false })));
   }, []);
 
   const handleLogout = useCallback(async () => {
     try { await logout(); } catch { /* session may already be gone */ }
     setService(null);
     setUsername(null);
-    setAuthStatus(await fetchAuthStatus().catch(() => ({ authenticated: false, username: null, needsSetup: false, hasLegacyData: false })));
+    setRole("owner");
+    setHasViewerPassword(false);
+    setAuthStatus(await fetchAuthStatus().catch(() => ({ authenticated: false, username: null, role: null, hasViewerPassword: false, needsSetup: false, hasLegacyData: false })));
   }, []);
 
   // Keep shared data fresh across devices: poll while visible and
@@ -166,7 +175,9 @@ export function App() {
           if (reason instanceof Error && reason.message.includes("401")) {
             setService(null);
             setUsername(null);
-            setAuthStatus({ authenticated: false, username: null, needsSetup: false, hasLegacyData: false });
+            setRole("owner");
+            setHasViewerPassword(false);
+            setAuthStatus({ authenticated: false, username: null, role: null, hasViewerPassword: false, needsSetup: false, hasLegacyData: false });
           } else {
             setSyncLabel("同步重试中");
           }
@@ -190,11 +201,11 @@ export function App() {
 
   if (error) return <main className="app-shell"><section className="surface-card"><h1>宝宝护理日历</h1><p role="alert">{error}</p><button type="button" onClick={() => window.location.reload()}>重试</button></section></main>;
   if (!service && authStatus && !authStatus.authenticated && !username) {
-    return <LoginScreen status={authStatus} onAuthenticated={(name) => void handleAuthenticated(name)} />;
+    return <LoginScreen status={authStatus} onAuthenticated={(result) => void handleAuthenticated(result)} />;
   }
   if (!service) return <main className="app-shell"><section className="surface-card"><p>正在加载护理日历…</p></section></main>;
   return <>
     {offlineFallback && <div className="app-sync-status" role="status">共享数据服务暂不可用，当前使用本设备的离线数据。</div>}
-    <BabyCareScreen service={service} syncLabel={offlineFallback ? "本机离线" : syncLabel} username={username} onLogout={offlineFallback ? undefined : () => void handleLogout()} onDeleteAccount={offlineFallback ? undefined : handleDeleteAccount} />
+    <BabyCareScreen service={service} syncLabel={offlineFallback ? "本机离线" : syncLabel} username={username} readOnly={!offlineFallback && role === "viewer"} hasViewerPassword={hasViewerPassword} onLogout={offlineFallback ? undefined : () => void handleLogout()} onDeleteAccount={offlineFallback ? undefined : handleDeleteAccount} />
   </>;
 }

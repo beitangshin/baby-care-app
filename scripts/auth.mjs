@@ -6,8 +6,14 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
  * Shape (version 2):
  * {
  *   version: 2,
- *   accounts: [{ id, username, passwordSalt, passwordHash, createdAt, snapshot }],
- *   sessions: [{ tokenHash, accountId, expiresAt }],
+ *   accounts: [{ id, username, passwordSalt, passwordHash, createdAt, snapshot,
+ *                viewerPasswordSalt?, viewerPasswordHash? }],
+ *   sessions: [{ tokenHash, accountId, expiresAt, role? }],
+ *
+ * An account may carry an optional viewer password: logging in with the
+ * same username but the viewer password yields a read-only "viewer"
+ * session instead of the full "owner" session. Sessions written before
+ * viewer mode existed have no role and count as owner.
  *   legacySnapshot: <pre-auth shared snapshot awaiting adoption> | null,
  * }
  *
@@ -37,7 +43,12 @@ export function normalizeDb(raw, migrateSnapshot) {
         ? null
         : migrateSnapshot(account.snapshot);
       if (snapshot === null && account.snapshot !== null && account.snapshot !== undefined) return null;
-      accounts.push({ ...account, snapshot });
+      const normalized = { ...account, snapshot };
+      if (typeof normalized.viewerPasswordSalt !== "string" || typeof normalized.viewerPasswordHash !== "string") {
+        delete normalized.viewerPasswordSalt;
+        delete normalized.viewerPasswordHash;
+      }
+      accounts.push(normalized);
     }
     const sessions = raw.sessions.filter(
       (session) => session && typeof session.tokenHash === "string" &&
@@ -95,35 +106,85 @@ export function createAccount(db, username, password, now = Date.now()) {
   return { account, adoptedLegacyData };
 }
 
+function passwordMatches(password, salt, expectedHash) {
+  const candidate = hashPassword(typeof password === "string" ? password : "", salt);
+  return timingSafeEqual(Buffer.from(candidate, "hex"), Buffer.from(expectedHash, "hex"));
+}
+
+/**
+ * Verify credentials. The main password yields role "owner"; if it does
+ * not match and a viewer password is set, that yields role "viewer".
+ * Returns { account, role } or null.
+ */
 export function authenticate(db, username, password) {
   const name = typeof username === "string" ? username.trim().toLowerCase() : "";
   const account = db.accounts.find((item) => item.username.toLowerCase() === name) ?? null;
-  const candidate = hashPassword(
-    typeof password === "string" ? password : "",
-    account ? account.passwordSalt : DUMMY_SALT,
+  if (!account) {
+    passwordMatches(password, DUMMY_SALT, DUMMY_HASH);
+    return null;
+  }
+  if (passwordMatches(password, account.passwordSalt, account.passwordHash)) {
+    return { account, role: "owner" };
+  }
+  if (account.viewerPasswordSalt && account.viewerPasswordHash &&
+      passwordMatches(password, account.viewerPasswordSalt, account.viewerPasswordHash)) {
+    return { account, role: "viewer" };
+  }
+  return null;
+}
+
+export function hasViewerPassword(account) {
+  return Boolean(account?.viewerPasswordSalt && account?.viewerPasswordHash);
+}
+
+/** Set/replace the viewer password; existing viewer sessions are revoked. */
+export function setViewerPassword(db, account, password) {
+  if (typeof password !== "string" || password.length < 8 || password.length > 128) {
+    throw authError(400, "观看密码至少 8 位");
+  }
+  if (authenticate(db, account.username, password)?.role === "owner") {
+    throw authError(400, "观看密码不能与登录密码相同");
+  }
+  account.viewerPasswordSalt = randomBytes(16).toString("hex");
+  account.viewerPasswordHash = hashPassword(password, account.viewerPasswordSalt);
+  db.sessions = db.sessions.filter(
+    (session) => !(session.accountId === account.id && session.role === "viewer"),
   );
-  const expected = account ? account.passwordHash : DUMMY_HASH;
-  const matches = timingSafeEqual(Buffer.from(candidate, "hex"), Buffer.from(expected, "hex"));
-  return account && matches ? account : null;
+}
+
+/** Remove the viewer password and revoke any live viewer sessions. */
+export function clearViewerPassword(db, account) {
+  delete account.viewerPasswordSalt;
+  delete account.viewerPasswordHash;
+  db.sessions = db.sessions.filter(
+    (session) => !(session.accountId === account.id && session.role === "viewer"),
+  );
 }
 
 function tokenHash(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export function createSession(db, accountId, now = Date.now()) {
+export function createSession(db, accountId, now = Date.now(), role = "owner") {
   const token = randomBytes(32).toString("base64url");
   db.sessions = db.sessions.filter((session) => session.expiresAt > now);
-  db.sessions.push({ tokenHash: tokenHash(token), accountId, expiresAt: now + SESSION_TTL_MS });
+  db.sessions.push({ tokenHash: tokenHash(token), accountId, expiresAt: now + SESSION_TTL_MS, role });
   return token;
 }
 
-export function findSessionAccount(db, token, now = Date.now()) {
+/** Resolve a session token to { account, role }; legacy sessions are owner. */
+export function findSession(db, token, now = Date.now()) {
   if (!token) return null;
   const hash = tokenHash(token);
   const session = db.sessions.find((item) => item.tokenHash === hash && item.expiresAt > now);
   if (!session) return null;
-  return db.accounts.find((account) => account.id === session.accountId) ?? null;
+  const account = db.accounts.find((item) => item.id === session.accountId) ?? null;
+  if (!account) return null;
+  return { account, role: session.role === "viewer" ? "viewer" : "owner" };
+}
+
+export function findSessionAccount(db, token, now = Date.now()) {
+  return findSession(db, token, now)?.account ?? null;
 }
 
 export function deleteSession(db, token) {

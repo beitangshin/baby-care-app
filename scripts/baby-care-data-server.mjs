@@ -5,8 +5,9 @@ import { fileURLToPath } from "node:url";
 import { createD1Store } from "./d1-store.mjs";
 import { BASE_REVISION_HEADER, checkBaseRevision } from "./sync-protocol.mjs";
 import {
-  authenticate, clearSessionCookie, createAccount, createSession, deleteAccount, deleteSession,
-  findSessionAccount, normalizeDb, parseSessionCookie, sessionCookie,
+  authenticate, clearSessionCookie, clearViewerPassword, createAccount, createSession,
+  deleteAccount, deleteSession, findSession, hasViewerPassword, normalizeDb,
+  parseSessionCookie, sessionCookie, setViewerPassword,
 } from "./auth.mjs";
 import {
   createD1PhotoMetadataStore, createLocalPhotoMetadataStore, createPhotoService,
@@ -248,10 +249,12 @@ const server = createServer(async (request, response) => {
     try {
       if (pathname === "/api/auth/status" && request.method === "GET") {
         const db = await loadDb();
-        const account = findSessionAccount(db, token);
+        const session = findSession(db, token);
         return sendJson(response, 200, {
-          authenticated: account !== null,
-          username: account?.username ?? null,
+          authenticated: session !== null,
+          username: session?.account.username ?? null,
+          role: session?.role ?? null,
+          hasViewerPassword: session?.role === "owner" ? hasViewerPassword(session.account) : false,
           needsSetup: db.accounts.length === 0,
           hasLegacyData: db.legacySnapshot !== null,
         });
@@ -262,7 +265,7 @@ const server = createServer(async (request, response) => {
           const { account, adoptedLegacyData } = createAccount(db, body?.username, body?.password);
           return { username: account.username, adoptedLegacyData, token: createSession(db, account.id) };
         });
-        return sendJson(response, 201, { username: result.username, adoptedLegacyData: result.adoptedLegacyData },
+        return sendJson(response, 201, { username: result.username, adoptedLegacyData: result.adoptedLegacyData, role: "owner", hasViewerPassword: false },
           { "Set-Cookie": sessionCookie(result.token, secure, sameSite) });
       }
       if (pathname === "/api/auth/login" && request.method === "POST") {
@@ -270,24 +273,47 @@ const server = createServer(async (request, response) => {
         const key = `${request.socket.remoteAddress ?? "?"}:${String(body?.username ?? "").toLowerCase()}`;
         if (loginRateLimited(key)) return sendJson(response, 429, { error: "尝试次数过多，请 15 分钟后再试" });
         const result = await withDb((db) => {
-          const account = authenticate(db, body?.username, body?.password);
-          if (!account) return null;
-          return { username: account.username, token: createSession(db, account.id) };
+          const auth = authenticate(db, body?.username, body?.password);
+          if (!auth) return null;
+          return {
+            username: auth.account.username,
+            role: auth.role,
+            hasViewerPassword: auth.role === "owner" ? hasViewerPassword(auth.account) : false,
+            token: createSession(db, auth.account.id, Date.now(), auth.role),
+          };
         });
         if (!result) {
           recordLoginFailure(key);
           return sendJson(response, 401, { error: "用户名或密码不正确" });
         }
         loginFailures.delete(key);
-        return sendJson(response, 200, { username: result.username },
+        return sendJson(response, 200, { username: result.username, role: result.role, hasViewerPassword: result.hasViewerPassword },
           { "Set-Cookie": sessionCookie(result.token, secure, sameSite) });
+      }
+      if (pathname === "/api/auth/viewer-password" && ["POST", "DELETE"].includes(request.method)) {
+        const body = request.method === "POST" ? await readJson(request, 16_384) : null;
+        const result = await withDb((db) => {
+          const session = findSession(db, token);
+          if (!session) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
+          if (session.role === "viewer") {
+            throw Object.assign(new Error("观看模式不能修改设置"), { status: 403, publicMessage: "观看模式不能修改设置" });
+          }
+          if (request.method === "POST") setViewerPassword(db, session.account, body?.password);
+          else clearViewerPassword(db, session.account);
+          return { ok: true, hasViewerPassword: hasViewerPassword(session.account) };
+        });
+        return sendJson(response, 200, result);
       }
       if (pathname === "/api/auth/account" && request.method === "DELETE") {
         const body = await readJson(request, 16_384);
         const accountId = await withDb((db) => {
-          const account = findSessionAccount(db, token);
-          if (!account) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
-          if (!authenticate(db, account.username, body?.password)) {
+          const session = findSession(db, token);
+          if (!session) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
+          const account = session.account;
+          if (session.role === "viewer") {
+            throw Object.assign(new Error("观看模式不能注销账号"), { status: 403, publicMessage: "观看模式不能注销账号" });
+          }
+          if (authenticate(db, account.username, body?.password)?.role !== "owner") {
             throw Object.assign(new Error("密码不正确"), { status: 403, publicMessage: "密码不正确，账号未注销" });
           }
           return account.id;
@@ -332,8 +358,12 @@ const server = createServer(async (request, response) => {
     try {
       await writeQueue;
       const db = await loadDb();
-      const account = findSessionAccount(db, token);
-      if (!account) return sendJson(response, 401, { error: "未登录" });
+      const session = findSession(db, token);
+      if (!session) return sendJson(response, 401, { error: "未登录" });
+      const account = session.account;
+      if (session.role === "viewer" && !["GET", "HEAD"].includes(request.method)) {
+        return sendJson(response, 403, { error: "观看模式只能查看和下载照片，不能修改" });
+      }
       if (pathname === "/api/photos/status" && request.method === "GET") {
         return sendJson(response, 200, photoStatus);
       }
@@ -456,9 +486,14 @@ const server = createServer(async (request, response) => {
       if (request.method === "GET") {
         await writeQueue;
         const db = await loadDb();
-        const account = findSessionAccount(db, token);
-        if (!account) return sendJson(response, 401, { error: "未登录" });
-        return sendJson(response, 200, account.snapshot);
+        const session = findSession(db, token);
+        if (!session) return sendJson(response, 401, { error: "未登录" });
+        return sendJson(response, 200, session.account.snapshot);
+      }
+      {
+        const session = findSession(await loadDb(), token);
+        if (!session) return sendJson(response, 401, { error: "未登录" });
+        if (session.role === "viewer") return sendJson(response, 403, { error: "观看模式只能查看，不能修改记录" });
       }
       const body = request.method === "PUT" || pathname === "/api/admin/import-local"
         ? await readJson(request, maxPayloadBytes)
@@ -469,8 +504,12 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 400, { error: "Invalid state" });
       }
       const result = await withDb((db) => {
-        const account = findSessionAccount(db, token);
-        if (!account) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
+        const session = findSession(db, token);
+        if (!session) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
+        if (session.role === "viewer") {
+          throw Object.assign(new Error("观看模式只能查看，不能修改记录"), { status: 403, publicMessage: "观看模式只能查看，不能修改记录" });
+        }
+        const account = session.account;
         if (importing && account.snapshot !== null) {
           throw Object.assign(new Error("Remote state already exists"), { status: 409 });
         }
