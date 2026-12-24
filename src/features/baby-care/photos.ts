@@ -395,10 +395,11 @@ export function photoDownloadFilename(photo: Pick<PhotoMetadata, "id" | "localDa
 }
 
 /**
- * Download one stored original as a JPG file (not a ZIP). Same auth and
- * save paths as the bulk archive: same-origin hands the GET to the
- * browser download manager (iOS saves to Files), Capacitor fetches with
- * the session cookie and offers the share sheet.
+ * Download one stored original as a JPG file (not a ZIP). Always fetch the
+ * blob and offer it through the system share sheet when available: on iOS
+ * that gives "Save Image" straight into Photos, whereas handing the GET to
+ * the browser download manager navigates the PWA to a file preview with no
+ * way back and saves into Files instead of the photo library.
  */
 export async function downloadPhotoOriginal(
   photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt">,
@@ -415,16 +416,6 @@ export async function downloadPhotoOriginal(
     head.headers.get("Content-Disposition"),
     photoDownloadFilename(photo),
   );
-
-  if (!API_BASE) {
-    const anchor = document.createElement("a");
-    anchor.href = path;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    return { filename };
-  }
 
   let response: Response;
   try {
