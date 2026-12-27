@@ -237,6 +237,9 @@ describe("viewer mode over HTTP", () => {
       expect((await call("/api/admin/import-local", { method: "POST", cookie: viewer, body: snapshot })).status).toBe(403);
       expect((await call("/api/photos", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
       expect((await call("/api/photos/merge", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
+      expect((await call("/api/photos/video/init", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
+      expect((await call("/api/photos/video/some-id/complete", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
+      expect((await call("/api/photos/video/some-id/abort", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);
       expect((await call("/api/photos/some-id", { method: "DELETE", cookie: viewer })).status).toBe(403);
       expect((await call("/api/auth/viewer-password", { method: "POST", cookie: viewer, body: { password: "viewer-pass-2" } })).status).toBe(403);
       expect((await call("/api/auth/viewer-password", { method: "DELETE", cookie: viewer })).status).toBe(403);

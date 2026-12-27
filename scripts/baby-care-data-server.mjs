@@ -1,4 +1,6 @@
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -177,8 +179,8 @@ function corsHeaders(request) {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Credentials": "true",
     "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Accept, X-Baby-Care-Base-Revision",
-    "Access-Control-Expose-Headers": "Content-Disposition, X-Photo-Count",
+    "Access-Control-Allow-Headers": "Content-Type, Accept, Range, If-Range, X-Baby-Care-Base-Revision",
+    "Access-Control-Expose-Headers": "Content-Disposition, X-Photo-Count, Content-Range, Accept-Ranges, Content-Length, ETag",
     Vary: "Origin",
   };
 }
@@ -362,7 +364,7 @@ const server = createServer(async (request, response) => {
       if (!session) return sendJson(response, 401, { error: "未登录" });
       const account = session.account;
       if (session.role === "viewer" && !["GET", "HEAD"].includes(request.method)) {
-        return sendJson(response, 403, { error: "观看模式只能查看和下载照片，不能修改" });
+        return sendJson(response, 403, { error: "观看模式只能查看和下载照片/视频，不能修改" });
       }
       if (pathname === "/api/photos/status" && request.method === "GET") {
         return sendJson(response, 200, photoStatus);
@@ -434,6 +436,23 @@ const server = createServer(async (request, response) => {
         const photo = await photoService.upload(account, body);
         return sendJson(response, 201, photo);
       }
+      if (pathname === "/api/photos/video/init" && request.method === "POST") {
+        // Declaration + JPEG thumbnail frame only (<=512 KB base64). The
+        // reply carries presigned per-part PUT URLs; the browser uploads
+        // the video bytes straight to R2, never through this service.
+        const body = await readJson(request, 1_000_000);
+        return sendJson(response, 201, await photoService.initVideoUpload(account, body));
+      }
+      const videoSegments = pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+      if (videoSegments.length === 5 && videoSegments[2] === "video" &&
+          videoSegments[4] === "complete" && request.method === "POST") {
+        const body = await readJson(request, 65_536);
+        return sendJson(response, 201, await photoService.completeVideoUpload(account, videoSegments[3], body));
+      }
+      if (videoSegments.length === 5 && videoSegments[2] === "video" &&
+          videoSegments[4] === "abort" && request.method === "POST") {
+        return sendJson(response, 200, await photoService.abortVideoUpload(account, videoSegments[3]));
+      }
       if (pathname === "/api/photos/merge" && request.method === "POST") {
         const body = await readJson(request, 16_384);
         return sendJson(response, 200, await photoService.mergeBabyPhotos(account, body?.sourceBabyId, body?.targetBabyId));
@@ -442,30 +461,108 @@ const server = createServer(async (request, response) => {
       if (segments.length === 4 && segments[2] === "baby" && request.method === "DELETE") {
         return sendJson(response, 200, await photoService.deleteBabyPhotos(account, segments[3]));
       }
-      if (segments.length === 4 && ["GET", "HEAD"].includes(request.method) && ["original", "thumbnail"].includes(segments[3])) {
-        const image = await photoService.getImage(account, segments[2], segments[3]);
-        // ?download=1 saves the stored original as a JPG file (attachment,
-        // dated filename); without it the image stays inline for the
-        // thumbnail grid and large viewer. HEAD lets the client check auth
-        // and filename before handing the GET to the download manager.
-        const download = segments[3] === "original" && url.searchParams.get("download") === "1";
-        const etag = `"${image.photo.id}-${segments[3]}"`;
+      if (segments.length === 4 && ["GET", "HEAD"].includes(request.method) && segments[3] === "thumbnail") {
+        const image = await photoService.getImage(account, segments[2], "thumbnail");
+        const etag = `"${image.photo.id}-thumbnail"`;
         const headers = {
-          "Content-Type": image.contentType,
+          "Content-Type": "image/jpeg",
           "Content-Length": image.body.length,
-          "Content-Disposition": download
-            ? `attachment; filename="${photoDownloadFilename(image.photo)}"`
-            : `inline; filename="${image.photo.localDate}-${segments[3]}.jpg"`,
-          "Cache-Control": download ? "no-store" : "private, max-age=31536000, immutable",
+          "Content-Disposition": `inline; filename="${image.photo.localDate}-thumbnail.jpg"`,
+          "Cache-Control": "private, max-age=31536000, immutable",
           ETag: etag,
           "X-Content-Type-Options": "nosniff",
         };
-        if (!download && request.headers["if-none-match"] === etag) {
+        if (request.headers["if-none-match"] === etag) {
           response.writeHead(304, headers);
           return response.end();
         }
         response.writeHead(200, headers);
         return response.end(request.method === "HEAD" ? undefined : image.body);
+      }
+      if (segments.length === 4 && ["GET", "HEAD"].includes(request.method) && segments[3] === "original") {
+        // Video originals redirect to a presigned R2 URL after the session
+        // check, so playback, seeking (Range) and downloads run
+        // browser-direct and never consume Render bandwidth. ?url=1 returns
+        // that URL as JSON instead (the Capacitor shell and the download
+        // flow fetch it with credentials, then talk to R2 directly).
+        // Compressed photo originals (<=3 MB) keep streaming through here,
+        // which keeps the viewer's credentialed blob fetch working.
+        // ?download=1 signs an attachment disposition with the dated
+        // filename (.jpg for photos, .mov/.mp4/... for videos).
+        const download = url.searchParams.get("download") === "1";
+        if (request.method === "GET" && url.searchParams.get("url") === "1") {
+          const result = await photoService.getOriginalUrl(account, segments[2], { download });
+          return sendJson(response, 200, {
+            url: result.url,
+            filename: result.filename,
+            contentType: result.photo.contentType,
+            sizeBytes: result.photo.sizeBytes,
+            mediaType: result.photo.mediaType,
+            expiresAt: result.expiresAt,
+          });
+        }
+        if (request.method === "HEAD") {
+          const photo = await photoService.getOriginal(account, segments[2]);
+          response.writeHead(200, {
+            "Content-Type": photo.contentType,
+            "Content-Length": photo.sizeBytes,
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": download
+              ? `attachment; filename="${photoDownloadFilename(photo)}"`
+              : `inline; filename="${photoDownloadFilename(photo)}"`,
+            "Cache-Control": download ? "no-store" : "private, max-age=31536000, immutable",
+            ETag: `"${photo.id}-original"`,
+            "X-Content-Type-Options": "nosniff",
+          });
+          return response.end();
+        }
+        const original = await photoService.getOriginal(account, segments[2]);
+        if (original.mediaType === "video") {
+          const result = await photoService.getOriginalUrl(account, segments[2], { download });
+          response.writeHead(302, {
+            Location: result.url,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return response.end();
+        }
+        const result = await photoService.getOriginalStream(account, segments[2], request.headers.range ?? null);
+        if (result.status === 416) {
+          response.writeHead(416, {
+            "Content-Range": result.contentRange,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return response.end();
+        }
+        const etag = `"${result.photo.id}-original"`;
+        const headers = {
+          "Content-Type": result.contentType,
+          "Content-Length": result.contentLength,
+          "Accept-Ranges": "bytes",
+          "Content-Disposition": download
+            ? `attachment; filename="${photoDownloadFilename(result.photo)}"`
+            : `inline; filename="${photoDownloadFilename(result.photo)}"`,
+          "Cache-Control": download ? "no-store" : "private, max-age=31536000, immutable",
+          ETag: etag,
+          "X-Content-Type-Options": "nosniff",
+          ...(result.contentRange ? { "Content-Range": result.contentRange } : {}),
+        };
+        if (!download && !result.contentRange && request.headers["if-none-match"] === etag) {
+          // Drain/cancel the upstream body we will not send.
+          if (result.body && typeof result.body.cancel === "function") await result.body.cancel().catch(() => undefined);
+          response.writeHead(304, headers);
+          return response.end();
+        }
+        response.writeHead(result.status, headers);
+        try {
+          const source = Array.isArray(result.body) ? Readable.from(result.body) : Readable.fromWeb(result.body);
+          await pipeline(source, response);
+        } catch {
+          response.destroy();
+        }
+        return undefined;
       }
       if (segments.length === 3 && request.method === "DELETE") {
         return sendJson(response, 200, await photoService.deletePhoto(account, segments[2]));

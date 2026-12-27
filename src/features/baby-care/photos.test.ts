@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  archiveFilenameFromDisposition, assignPhotoDate, parseExifDateTime, photoArchivePath,
-  photoCountForDate, photoDownloadFilename, photoDownloadPath, resizeDimensions,
+  archiveFilenameFromDisposition, assignPhotoDate, assignVideoDate, formatDuration, isVideo,
+  parseExifDateTime, photoArchivePath, photoCountForDate, photoDownloadFilename,
+  photoDownloadPath, planVideoParts, resizeDimensions, shouldBlobDownload, videoContentType,
 } from "./photos";
 
 /** Build a minimal JPEG whose EXIF block carries DateTimeOriginal + offset. */
@@ -124,5 +125,70 @@ describe("photo archive download", () => {
     expect(archiveFilenameFromDisposition('attachment; filename="../evil.zip"', "fallback.zip"))
       .toBe("fallback.zip");
     expect(archiveFilenameFromDisposition(null, "fallback.zip")).toBe("fallback.zip");
+  });
+});
+
+describe("videos", () => {
+  it("assigns by file lastModified in the family time zone, else the selected date", () => {
+    const takenAt = Date.UTC(2026, 11, 19, 23, 30, 0); // 2026-12-20 00:30 Stockholm
+    const assigned = assignVideoDate({
+      lastModified: takenAt, selectedDate: "2026-12-25", timeZone: "Europe/Stockholm",
+      now: Date.UTC(2026, 11, 26),
+    });
+    expect(assigned).toEqual({ localDate: "2026-12-20", takenAt, source: "file" });
+    const fallback = assignVideoDate({
+      lastModified: 0, selectedDate: "2026-12-25", timeZone: "Europe/Stockholm",
+      now: Date.UTC(2026, 11, 26),
+    });
+    expect(fallback).toMatchObject({ localDate: "2026-12-25", source: "selected" });
+    const future = assignVideoDate({
+      lastModified: Date.UTC(2027, 5, 1), selectedDate: "2026-12-25", timeZone: "Europe/Stockholm",
+      now: Date.UTC(2026, 11, 26),
+    });
+    expect(future.source).toBe("selected");
+  });
+
+  it("detects container type from MIME or extension and rejects others", () => {
+    expect(videoContentType({ name: "IMG_0001.MOV", type: "video/quicktime" })).toBe("video/quicktime");
+    expect(videoContentType({ name: "clip.mov", type: "" })).toBe("video/quicktime");
+    expect(videoContentType({ name: "clip.webm", type: "" })).toBe("video/webm");
+    expect(videoContentType({ name: "clip.mkv", type: "video/x-matroska" })).toBeNull();
+    expect(videoContentType({ name: "photo.jpg", type: "image/jpeg" })).toBeNull();
+  });
+
+  it("formats durations and names video downloads with the right extension", () => {
+    expect(formatDuration(12_500)).toBe("0:13");
+    expect(formatDuration(125_000)).toBe("2:05");
+    expect(formatDuration(3_725_000)).toBe("1:02:05");
+    expect(formatDuration(null)).toBe("");
+    expect(isVideo({ mediaType: "video" })).toBe(true);
+    expect(isVideo({})).toBe(false);
+    expect(photoDownloadFilename({
+      id: "abc-def", localDate: "2026-12-20", takenAt: Date.UTC(2026, 11, 20, 1, 2, 3),
+      mediaType: "video", contentType: "video/quicktime",
+    })).toBe("2026-12-20_010203_abcdef.mov");
+  });
+
+  it("plans direct-upload part slices and rejects plans that do not add up", () => {
+    const parts = [
+      { partNumber: 2, sizeBytes: 4, url: "https://r2.test/2" },
+      { partNumber: 1, sizeBytes: 4, url: "https://r2.test/1" },
+      { partNumber: 3, sizeBytes: 3, url: "https://r2.test/3" },
+    ];
+    expect(planVideoParts(11, parts)).toEqual([
+      { partNumber: 1, url: "https://r2.test/1", start: 0, end: 4 },
+      { partNumber: 2, url: "https://r2.test/2", start: 4, end: 8 },
+      { partNumber: 3, url: "https://r2.test/3", start: 8, end: 11 },
+    ]);
+    expect(() => planVideoParts(12, parts)).toThrow("初始化失败");
+    expect(() => planVideoParts(11, [])).toThrow("初始化失败");
+    expect(() => planVideoParts(11, [{ partNumber: 2, sizeBytes: 11, url: "https://r2.test/2" }]))
+      .toThrow("初始化失败");
+  });
+
+  it("downloads via blob up to 200MB and direct anchor above it", () => {
+    expect(shouldBlobDownload(200 * 1024 * 1024)).toBe(true);
+    expect(shouldBlobDownload(200 * 1024 * 1024 + 1)).toBe(false);
+    expect(shouldBlobDownload(3_000_000)).toBe(true);
   });
 });

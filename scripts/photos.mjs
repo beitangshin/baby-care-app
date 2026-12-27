@@ -27,7 +27,41 @@ export const PHOTO_LIMITS = Object.freeze({
   maxOriginalLongEdge: 2048,
   maxThumbnailLongEdge: 480,
   maxCountRangeDays: 62,
+  // Videos are stored byte-for-byte (no transcoding). 500 MiB per video,
+  // uploaded browser-direct to R2 in bounded-size multipart parts so the
+  // bytes never pass through (or bill against) the Render service.
+  maxVideoBytes: 500 * 1024 * 1024,
+  videoPartBytes: 8 * 1024 * 1024,
+  maxVideoDurationMs: 24 * 60 * 60_000,
 });
+
+/** Video container types accepted for upload, mapped to file extension. */
+export const VIDEO_CONTENT_TYPES = Object.freeze({
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "video/x-m4v": "m4v",
+  "video/3gpp": "3gp",
+  "video/mpeg": "mpg",
+});
+
+export function mediaExtension(photo) {
+  if (photo?.mediaType === "video") return VIDEO_CONTENT_TYPES[photo.contentType] ?? "mp4";
+  return "jpg";
+}
+
+/** Fill media fields for rows written before videos existed. */
+export function normalizeMediaRecord(photo) {
+  const mediaType = photo?.mediaType === "video" ? "video" : "photo";
+  return {
+    ...photo,
+    mediaType,
+    contentType: typeof photo?.contentType === "string" && photo.contentType
+      ? photo.contentType
+      : mediaType === "video" ? "video/mp4" : "image/jpeg",
+    durationMs: Number.isFinite(photo?.durationMs) ? photo.durationMs : null,
+  };
+}
 
 export function photoError(status, message) {
   return Object.assign(new Error(message), { status, publicMessage: message });
@@ -83,19 +117,38 @@ function sha256Hex(data) {
 function hmac(key, data) {
   return createHmac("sha256", key).update(data).digest();
 }
+/** RFC 3986 strict encoding, as SigV4 canonicalisation requires. */
+function encodeRfc3986(value) {
+  return encodeURIComponent(String(value)).replace(/[!'()*]/g, (char) =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+}
 function encodeKey(key) {
-  return key.split("/").map((part) => encodeURIComponent(part)).join("/");
+  return key.split("/").map((part) => encodeRfc3986(part)).join("/");
+}
+/** Canonical query string from raw (decoded) parameter values. */
+function canonicalQueryString(params) {
+  return Object.entries(params)
+    .map(([name, value]) => [encodeRfc3986(name), encodeRfc3986(value)])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, value]) => `${name}=${value}`)
+    .join("&");
+}
+function escapeXml(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
 /**
  * Minimal dependency-free S3 client for Cloudflare R2 (region "auto").
- * Objects are private: the browser only ever talks to this server, which
- * checks the session and account ownership before proxying bytes.
+ * Objects are private. Small objects (photos, thumbnails) are proxied by
+ * this server; video bytes move browser-direct to/from R2 through
+ * short-lived SigV4 presigned URLs this server issues after checking the
+ * session and account ownership, so they never consume Render bandwidth.
  */
 export function createR2Client({ accountId, accessKeyId, secretAccessKey, bucket, fetchImpl = globalThis.fetch, clock = () => new Date() }) {
   const host = `${accountId}.r2.cloudflarestorage.com`;
 
-  async function request(method, key, { body = null, contentType = null } = {}) {
+  async function request(method, key, { body = null, contentType = null, query = null, extraHeaders = {}, timeoutMs = 30_000 } = {}) {
     const now = clock();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
     const dateStamp = amzDate.slice(0, 8);
@@ -105,12 +158,14 @@ export function createR2Client({ accountId, accessKeyId, secretAccessKey, bucket
       host,
       "x-amz-content-sha256": payloadHash,
       "x-amz-date": amzDate,
+      ...extraHeaders,
     };
     if (contentType) headers["content-type"] = contentType;
     const signedHeaderNames = Object.keys(headers).sort();
     const canonicalHeaders = signedHeaderNames.map((name) => `${name}:${String(headers[name]).trim()}\n`).join("");
     const signedHeaders = signedHeaderNames.join(";");
-    const canonicalRequest = [method, canonicalUri, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+    const canonicalQuery = query ? canonicalQueryString(query) : "";
+    const canonicalRequest = [method, canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
     const scope = `${dateStamp}/auto/s3/aws4_request`;
     const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
     const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp);
@@ -122,11 +177,13 @@ export function createR2Client({ accountId, accessKeyId, secretAccessKey, bucket
 
     let response;
     try {
-      response = await fetchImpl(`https://${host}${canonicalUri}`, {
+      response = await fetchImpl(`https://${host}${canonicalUri}${canonicalQuery ? `?${canonicalQuery}` : ""}`, {
         method,
         headers: { ...headers, Authorization: authorization },
         body: body ?? undefined,
-        signal: AbortSignal.timeout(30_000),
+        // Streaming reads pass timeoutMs: null so a long video download is
+        // not cut off mid-playback; the client disconnect ends it instead.
+        signal: timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs),
       });
     } catch {
       throw photoError(502, "照片存储暂时不可用，请稍后重试");
@@ -146,11 +203,121 @@ export function createR2Client({ accountId, accessKeyId, secretAccessKey, bucket
       const body = Buffer.from(await response.arrayBuffer());
       return { body, contentType: response.headers.get("content-type") ?? "image/jpeg" };
     },
+    /**
+     * Streaming read, optionally one byte range. The response body is handed
+     * to the caller untouched so videos (and ZIP entries) never sit whole in
+     * server memory. Returns null for a missing object; a 416 is reported as
+     * { status: 416 } so the route can relay it.
+     */
+    async getStream(key, { range = null } = {}) {
+      const response = await request("GET", key, {
+        extraHeaders: range ? { range } : {},
+        timeoutMs: null,
+      });
+      if (response.status === 404) return null;
+      if (response.status === 416) return { status: 416, body: null };
+      if (!response.ok) throw photoError(502, "照片读取失败，请稍后重试");
+      return {
+        status: response.status,
+        body: response.body,
+        contentType: response.headers.get("content-type"),
+        contentLength: Number(response.headers.get("content-length")) || null,
+        contentRange: response.headers.get("content-range"),
+      };
+    },
     async delete(key) {
       const response = await request("DELETE", key);
       // S3 delete is idempotent; a missing object is already the goal state.
       if (!response.ok && response.status !== 404) {
         throw photoError(502, "照片删除失败，请稍后重试");
+      }
+    },
+    /** Object metadata without bytes; null when the object is missing. */
+    async head(key) {
+      const response = await request("HEAD", key);
+      if (response.status === 404) return null;
+      if (!response.ok) throw photoError(502, "照片读取失败，请稍后重试");
+      return {
+        contentLength: Number(response.headers.get("content-length")) || 0,
+        contentType: response.headers.get("content-type"),
+      };
+    },
+    /**
+     * SigV4 presigned URL (query-string auth, UNSIGNED-PAYLOAD, host the
+     * only signed header) so the browser can PUT a multipart part or GET
+     * an original straight against R2. Extra query parameters (partNumber,
+     * uploadId, response-content-disposition, ...) are part of the
+     * signature, so they cannot be altered by the holder of the URL.
+     */
+    presign(method, key, { expiresSeconds = 3600, query = {} } = {}) {
+      const now = clock();
+      const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+      const dateStamp = amzDate.slice(0, 8);
+      const scope = `${dateStamp}/auto/s3/aws4_request`;
+      const canonicalUri = `/${encodeRfc3986(bucket)}/${encodeKey(key)}`;
+      const params = {
+        ...query,
+        "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+        "X-Amz-Credential": `${accessKeyId}/${scope}`,
+        "X-Amz-Date": amzDate,
+        "X-Amz-Expires": String(expiresSeconds),
+        "X-Amz-SignedHeaders": "host",
+      };
+      const canonicalQuery = canonicalQueryString(params);
+      const canonicalRequest = [
+        method, canonicalUri, canonicalQuery, `host:${host}\n`, "host", "UNSIGNED-PAYLOAD",
+      ].join("\n");
+      const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
+      const kDate = hmac(`AWS4${secretAccessKey}`, dateStamp);
+      const kRegion = hmac(kDate, "auto");
+      const kService = hmac(kRegion, "s3");
+      const kSigning = hmac(kService, "aws4_request");
+      const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+      return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+    },
+    /** Start an S3 multipart upload; returns the R2 upload id. */
+    async createMultipart(key, contentType) {
+      const response = await request("POST", key, { contentType, query: { uploads: "" } });
+      if (!response.ok) throw photoError(502, "视频上传到存储失败，请稍后重试");
+      const xml = await response.text();
+      const uploadId = xml.match(/<UploadId>([^<]+)<\/UploadId>/)?.[1];
+      if (!uploadId) throw photoError(502, "视频上传到存储失败，请稍后重试");
+      return uploadId;
+    },
+    /** Upload one part (bounded buffer); returns its ETag for completion. */
+    async uploadPart(key, uploadId, partNumber, body) {
+      const response = await request("PUT", key, {
+        body,
+        query: { partNumber: String(partNumber), uploadId },
+        timeoutMs: 180_000,
+      });
+      if (!response.ok) throw photoError(502, "视频上传到存储失败，请稍后重试");
+      const etag = response.headers.get("etag");
+      if (!etag) throw photoError(502, "视频上传到存储失败，请稍后重试");
+      return etag;
+    },
+    async completeMultipart(key, uploadId, parts) {
+      const xml = `<CompleteMultipartUpload>${parts
+        .map((part) => `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${escapeXml(part.etag)}</ETag></Part>`)
+        .join("")}</CompleteMultipartUpload>`;
+      const response = await request("POST", key, {
+        body: Buffer.from(xml, "utf8"),
+        contentType: "application/xml",
+        query: { uploadId },
+        timeoutMs: 180_000,
+      });
+      const text = await response.text().catch(() => "");
+      // S3 can report completion errors inside a 200 response body.
+      if (!response.ok || /<Error>/.test(text)) {
+        throw photoError(502, "视频上传到存储失败，请稍后重试");
+      }
+    },
+    async abortMultipart(key, uploadId) {
+      const response = await request("DELETE", key, {
+        query: { uploadId },
+      });
+      if (!response.ok && response.status !== 404) {
+        throw photoError(502, "视频上传清理失败，请稍后重试");
       }
     },
   };
@@ -208,20 +375,24 @@ function decodeBase64Image(value, label, maxBytes) {
  * and baby ownership so a crafted request cannot store arbitrary files or
  * attach photos to another account's baby.
  */
-export function validatePhotoUpload(input, account, now = Date.now()) {
-  if (!input || typeof input !== "object") throw photoError(400, "照片数据无效");
+function validateBabyAndDate(input, account, now, label) {
   if (!validId(input.babyId)) throw photoError(400, "宝宝标识无效");
   const babies = account?.snapshot?.babies;
   if (!Array.isArray(babies) || !babies.some((baby) => baby.id === input.babyId && baby.archivedAt === null)) {
-    throw photoError(404, "找不到这个宝宝，照片未保存");
+    throw photoError(404, `找不到这个宝宝，${label}未保存`);
   }
-  if (!validLocalDate(input.localDate)) throw photoError(400, "照片日期无效");
+  if (!validLocalDate(input.localDate)) throw photoError(400, `${label}日期无效`);
   const year = Number(input.localDate.slice(0, 4));
-  if (year < 2000 || year > 2100) throw photoError(400, "照片日期无效");
+  if (year < 2000 || year > 2100) throw photoError(400, `${label}日期无效`);
   if (!Number.isInteger(input.takenAt) || input.takenAt < Date.UTC(2000, 0, 1) ||
       input.takenAt > now + 366 * 24 * 60 * 60_000) {
-    throw photoError(400, "照片拍摄时间无效");
+    throw photoError(400, `${label}拍摄时间无效`);
   }
+}
+
+export function validatePhotoUpload(input, account, now = Date.now()) {
+  if (!input || typeof input !== "object") throw photoError(400, "照片数据无效");
+  validateBabyAndDate(input, account, now, "照片");
   const original = decodeBase64Image(input.original, "照片", PHOTO_LIMITS.maxOriginalBytes);
   const thumbnail = decodeBase64Image(input.thumbnail, "缩略图", PHOTO_LIMITS.maxThumbnailBytes);
   if (Math.max(original.width, original.height) > PHOTO_LIMITS.maxOriginalLongEdge) {
@@ -251,20 +422,98 @@ export function validatePhotoUpload(input, account, now = Date.now()) {
   };
 }
 
-export function publicPhoto(photo) {
+/**
+ * Validate a video upload declaration (the init request) before any bytes
+ * move: baby ownership, container type whitelist, the 500 MB cap, sane
+ * dimensions/duration, and a real JPEG thumbnail frame whose aspect ratio
+ * matches the declared video size. The video bytes themselves stream in a
+ * separate PUT and are counted against sizeBytes there.
+ */
+export function validateVideoInit(input, account, now = Date.now()) {
+  if (!input || typeof input !== "object") throw photoError(400, "视频数据无效");
+  validateBabyAndDate(input, account, now, "视频");
+  if (!Object.hasOwn(VIDEO_CONTENT_TYPES, input.contentType ?? "")) {
+    throw photoError(400, "不支持这种视频格式，请选择 MP4、MOV 或 WebM 视频");
+  }
+  if (!Number.isInteger(input.sizeBytes) || input.sizeBytes <= 0) {
+    throw photoError(400, "视频大小无效");
+  }
+  if (input.sizeBytes > PHOTO_LIMITS.maxVideoBytes) {
+    throw photoError(413, "视频太大了，单个视频不能超过 500MB，请截短或压缩后再上传");
+  }
+  if (!Number.isInteger(input.width) || !Number.isInteger(input.height) ||
+      input.width <= 0 || input.height <= 0 || input.width > 16384 || input.height > 16384) {
+    throw photoError(400, "视频尺寸无效");
+  }
+  if (!Number.isInteger(input.durationMs) || input.durationMs <= 0 ||
+      input.durationMs > PHOTO_LIMITS.maxVideoDurationMs) {
+    throw photoError(400, "视频时长无效");
+  }
+  const thumbnail = decodeBase64Image(input.thumbnail, "视频缩略图", PHOTO_LIMITS.maxThumbnailBytes);
+  if (Math.max(thumbnail.width, thumbnail.height) > PHOTO_LIMITS.maxThumbnailLongEdge) {
+    throw photoError(400, "视频缩略图尺寸过大");
+  }
+  const videoRatio = input.width / input.height;
+  const thumbnailRatio = thumbnail.width / thumbnail.height;
+  if (Math.abs(videoRatio - thumbnailRatio) / videoRatio > 0.05) {
+    throw photoError(400, "视频缩略图与视频不一致");
+  }
   return {
-    id: photo.id,
-    babyId: photo.babyId,
-    localDate: photo.localDate,
-    takenAt: photo.takenAt,
-    createdAt: photo.createdAt,
-    width: photo.width,
-    height: photo.height,
-    sizeBytes: photo.sizeBytes,
-    thumbnailWidth: photo.thumbnailWidth,
-    thumbnailHeight: photo.thumbnailHeight,
-    thumbnailSizeBytes: photo.thumbnailSizeBytes,
+    babyId: input.babyId,
+    localDate: input.localDate,
+    takenAt: input.takenAt,
+    width: input.width,
+    height: input.height,
+    durationMs: input.durationMs,
+    contentType: input.contentType,
+    sizeBytes: input.sizeBytes,
+    thumbnailWidth: thumbnail.width,
+    thumbnailHeight: thumbnail.height,
+    thumbnailBuffer: thumbnail.buffer,
   };
+}
+
+export function publicPhoto(photo) {
+  const normalized = normalizeMediaRecord(photo);
+  return {
+    id: normalized.id,
+    babyId: normalized.babyId,
+    localDate: normalized.localDate,
+    takenAt: normalized.takenAt,
+    createdAt: normalized.createdAt,
+    width: normalized.width,
+    height: normalized.height,
+    sizeBytes: normalized.sizeBytes,
+    thumbnailWidth: normalized.thumbnailWidth,
+    thumbnailHeight: normalized.thumbnailHeight,
+    thumbnailSizeBytes: normalized.thumbnailSizeBytes,
+    mediaType: normalized.mediaType,
+    contentType: normalized.contentType,
+    durationMs: normalized.durationMs,
+  };
+}
+
+/**
+ * Parse a single-range Range header against a known object size.
+ * Returns null when absent, { start, end } (inclusive) when satisfiable,
+ * or "invalid" when the route should answer 416.
+ */
+export function parseRangeHeader(header, sizeBytes) {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header).trim());
+  if (!match || (match[1] === "" && match[2] === "") || !Number.isInteger(sizeBytes) || sizeBytes <= 0) {
+    return "invalid";
+  }
+  if (match[1] === "") {
+    const suffix = Number(match[2]);
+    if (suffix <= 0) return "invalid";
+    return { start: Math.max(0, sizeBytes - suffix), end: sizeBytes - 1 };
+  }
+  const start = Number(match[1]);
+  if (start >= sizeBytes) return "invalid";
+  const end = match[2] === "" ? sizeBytes - 1 : Math.min(Number(match[2]), sizeBytes - 1);
+  if (end < start) return "invalid";
+  return { start, end };
 }
 
 function sortPhotos(photos) {
@@ -273,10 +522,11 @@ function sortPhotos(photos) {
 
 /** In-memory metadata store, used by tests and as the local store's core. */
 export function createMemoryPhotoMetadataStore(initial = []) {
-  let photos = initial.map((photo) => ({ ...photo }));
+  // Rows persisted before videos existed gain photo defaults on load.
+  let photos = initial.map((photo) => normalizeMediaRecord(photo));
   return {
     async initialize() {},
-    async insert(photo) { photos.push({ ...photo }); },
+    async insert(photo) { photos.push(normalizeMediaRecord(photo)); },
     async get(accountId, id) {
       const photo = photos.find((item) => item.accountId === accountId && item.id === id);
       return photo ? { ...photo } : null;
@@ -398,10 +648,18 @@ const PHOTO_COLUMNS = [
   "id", "account_id", "baby_id", "local_date", "taken_at", "created_at",
   "width", "height", "size_bytes", "thumbnail_width", "thumbnail_height",
   "thumbnail_size_bytes", "original_key", "thumbnail_key",
+  "media_type", "content_type", "duration_ms",
+];
+
+/** Columns added for videos; existing tables gain them via ALTER TABLE. */
+const PHOTO_MIGRATION_COLUMNS = [
+  ["media_type", "TEXT NOT NULL DEFAULT 'photo'"],
+  ["content_type", "TEXT NOT NULL DEFAULT 'image/jpeg'"],
+  ["duration_ms", "INTEGER"],
 ];
 
 function rowToPhoto(row) {
-  return {
+  return normalizeMediaRecord({
     id: row.id,
     accountId: row.account_id,
     babyId: row.baby_id,
@@ -416,7 +674,10 @@ function rowToPhoto(row) {
     thumbnailSizeBytes: Number(row.thumbnail_size_bytes),
     originalKey: row.original_key,
     thumbnailKey: row.thumbnail_key,
-  };
+    mediaType: row.media_type ?? undefined,
+    contentType: row.content_type ?? undefined,
+    durationMs: row.duration_ms === null || row.duration_ms === undefined ? null : Number(row.duration_ms),
+  });
 }
 
 /** Production metadata store: a dedicated table in the existing D1 database. */
@@ -439,17 +700,31 @@ export function createD1PhotoMetadataStore(d1Store) {
         thumbnail_height INTEGER NOT NULL,
         thumbnail_size_bytes INTEGER NOT NULL,
         original_key TEXT NOT NULL,
-        thumbnail_key TEXT NOT NULL
+        thumbnail_key TEXT NOT NULL,
+        media_type TEXT NOT NULL DEFAULT 'photo',
+        content_type TEXT NOT NULL DEFAULT 'image/jpeg',
+        duration_ms INTEGER
       )`);
+      // Backward-compatible migration for tables created before videos:
+      // old rows read back as media_type 'photo' via the column defaults.
+      const existing = await query("PRAGMA table_info(baby_care_photos)");
+      const present = new Set(existing.map((row) => row.name));
+      for (const [name, definition] of PHOTO_MIGRATION_COLUMNS) {
+        if (!present.has(name)) {
+          await query(`ALTER TABLE baby_care_photos ADD COLUMN ${name} ${definition}`);
+        }
+      }
       await query(`CREATE INDEX IF NOT EXISTS baby_care_photos_account_baby_date
         ON baby_care_photos (account_id, baby_id, local_date, taken_at)`);
     },
     async insert(photo) {
+      const normalized = normalizeMediaRecord(photo);
       await query(
         `INSERT INTO baby_care_photos (${PHOTO_COLUMNS.join(", ")}) VALUES (${PHOTO_COLUMNS.map(() => "?").join(", ")})`,
-        [photo.id, photo.accountId, photo.babyId, photo.localDate, photo.takenAt, photo.createdAt,
-          photo.width, photo.height, photo.sizeBytes, photo.thumbnailWidth, photo.thumbnailHeight,
-          photo.thumbnailSizeBytes, photo.originalKey, photo.thumbnailKey],
+        [normalized.id, normalized.accountId, normalized.babyId, normalized.localDate, normalized.takenAt, normalized.createdAt,
+          normalized.width, normalized.height, normalized.sizeBytes, normalized.thumbnailWidth, normalized.thumbnailHeight,
+          normalized.thumbnailSizeBytes, normalized.originalKey, normalized.thumbnailKey,
+          normalized.mediaType, normalized.contentType, normalized.durationMs],
       );
     },
     async get(accountId, id) {
@@ -545,8 +820,8 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-export function crc32(buffer) {
-  let crc = -1;
+export function crc32(buffer, previous = 0) {
+  let crc = (previous ^ -1) | 0;
   for (let index = 0; index < buffer.length; index += 1) {
     crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ buffer[index]) & 0xff];
   }
@@ -561,11 +836,11 @@ function dosDateTime(epochMs) {
   return { dosDate, dosTime };
 }
 
-/** Archive entry name grouped by day, e.g. 2026-12-20/2026-12-20_101530_ab12cd34.jpg */
+/** Archive entry name grouped by day, e.g. 2026-12-20/2026-12-20_101530_ab12cd34.jpg (or .mov for videos) */
 export function photoArchiveEntryName(photo) {
   const time = new Date(photo.takenAt).toISOString().slice(11, 19).replace(/:/g, "");
   const suffix = String(photo.id).replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "photo";
-  return `${photo.localDate}/${photo.localDate}_${time}_${suffix}.jpg`;
+  return `${photo.localDate}/${photo.localDate}_${time}_${suffix}.${mediaExtension(photo)}`;
 }
 
 /** Single-photo download filename, e.g. 2026-12-20_101530_ab12cd34.jpg */
@@ -573,6 +848,24 @@ export function photoDownloadFilename(photo) {
   return photoArchiveEntryName(photo).split("/")[1];
 }
 
+const ZIP64_LIMIT = 0xffffffff;
+
+function zip64Extra(values) {
+  // values: array of BigInt-compatible numbers written as 8-byte LE each.
+  const extra = Buffer.alloc(4 + values.length * 8);
+  extra.writeUInt16LE(0x0001, 0);
+  extra.writeUInt16LE(values.length * 8, 2);
+  values.forEach((value, index) => extra.writeBigUInt64LE(BigInt(value), 4 + index * 8));
+  return extra;
+}
+
+/**
+ * Streaming ZIP writer. add() writes a known buffer (small notes);
+ * addStream() writes an entry whose CRC is only known at the end, using a
+ * data descriptor (flag bit 3) so a 500 MB video flows through in chunks
+ * without ever being held whole. ZIP64 extra fields appear when an entry
+ * size or archive offset crosses 4 GiB.
+ */
 export function createZipWriter(write) {
   const central = [];
   let offset = 0;
@@ -580,53 +873,128 @@ export function createZipWriter(write) {
     offset += buffer.length;
     await write(buffer);
   }
+  function localHeader(nameBuffer, dosDate, dosTime, { crc, size, descriptor }) {
+    const zip64 = size >= ZIP64_LIMIT;
+    const extra = zip64 ? zip64Extra([size, size]) : Buffer.alloc(0);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(zip64 ? 45 : 20, 4); // version needed
+    local.writeUInt16LE(0x0800 | (descriptor ? 0x0008 : 0), 6); // UTF-8 + data descriptor
+    local.writeUInt16LE(0, 8); // STORE
+    local.writeUInt16LE(dosTime, 10);
+    local.writeUInt16LE(dosDate, 12);
+    local.writeUInt32LE(descriptor ? 0 : crc, 14);
+    // With a data descriptor the local CRC/sizes are zero (real values are
+    // in the descriptor + central directory), unless ZIP64, where they are
+    // 0xffffffff and the extra field carries the real sizes.
+    local.writeUInt32LE(zip64 ? ZIP64_LIMIT : descriptor ? 0 : size, 18);
+    local.writeUInt32LE(zip64 ? ZIP64_LIMIT : descriptor ? 0 : size, 22);
+    local.writeUInt16LE(nameBuffer.length, 26);
+    local.writeUInt16LE(extra.length, 28);
+    return { local, extra, zip64 };
+  }
   return {
     async add(name, body, modifiedAt) {
       const nameBuffer = Buffer.from(name, "utf8");
       const crc = crc32(body);
       const { dosDate, dosTime } = dosDateTime(modifiedAt);
-      const local = Buffer.alloc(30);
-      local.writeUInt32LE(0x04034b50, 0);
-      local.writeUInt16LE(20, 4); // version needed
-      local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
-      local.writeUInt16LE(0, 8); // STORE
-      local.writeUInt16LE(dosTime, 10);
-      local.writeUInt16LE(dosDate, 12);
-      local.writeUInt32LE(crc, 14);
-      local.writeUInt32LE(body.length, 18);
-      local.writeUInt32LE(body.length, 22);
-      local.writeUInt16LE(nameBuffer.length, 26);
-      local.writeUInt16LE(0, 28);
-      central.push({ nameBuffer, crc, size: body.length, dosDate, dosTime, offset });
+      const entryOffset = offset;
+      const { local, extra } = localHeader(nameBuffer, dosDate, dosTime, { crc, size: body.length, descriptor: false });
+      central.push({ nameBuffer, crc, size: body.length, dosDate, dosTime, offset: entryOffset, descriptor: false });
       await emit(local);
       await emit(nameBuffer);
+      if (extra.length) await emit(extra);
       await emit(body);
+    },
+    /**
+     * Stream one entry from an async iterable of Buffers. `size` is the
+     * declared byte count from metadata; a mismatch aborts the archive
+     * rather than emitting a corrupt entry.
+     */
+    async addStream(name, size, modifiedAt, chunks) {
+      const nameBuffer = Buffer.from(name, "utf8");
+      const { dosDate, dosTime } = dosDateTime(modifiedAt);
+      const entryOffset = offset;
+      const { local, extra, zip64 } = localHeader(nameBuffer, dosDate, dosTime, { crc: 0, size, descriptor: true });
+      await emit(local);
+      await emit(nameBuffer);
+      if (extra.length) await emit(extra);
+      let crc = 0;
+      let written = 0;
+      for await (const chunk of chunks) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (!buffer.length) continue;
+        crc = crc32(buffer, crc);
+        written += buffer.length;
+        await emit(buffer);
+      }
+      if (written !== size) {
+        throw photoError(502, "照片文件大小与记录不一致，下载已中断");
+      }
+      const descriptor = Buffer.alloc(zip64 ? 24 : 16);
+      descriptor.writeUInt32LE(0x08074b50, 0);
+      descriptor.writeUInt32LE(crc, 4);
+      if (zip64) {
+        descriptor.writeBigUInt64LE(BigInt(size), 8);
+        descriptor.writeBigUInt64LE(BigInt(size), 16);
+      } else {
+        descriptor.writeUInt32LE(size, 8);
+        descriptor.writeUInt32LE(size, 12);
+      }
+      central.push({ nameBuffer, crc, size, dosDate, dosTime, offset: entryOffset, descriptor: true });
+      await emit(descriptor);
     },
     async finish() {
       const centralStart = offset;
       for (const entry of central) {
+        const zip64Values = [];
+        if (entry.size >= ZIP64_LIMIT) zip64Values.push(entry.size, entry.size);
+        if (entry.offset >= ZIP64_LIMIT) zip64Values.push(entry.offset);
+        const extra = zip64Values.length ? zip64Extra(zip64Values) : Buffer.alloc(0);
         const header = Buffer.alloc(46);
         header.writeUInt32LE(0x02014b50, 0);
-        header.writeUInt16LE(20, 4);
-        header.writeUInt16LE(20, 6);
-        header.writeUInt16LE(0x0800, 8);
+        header.writeUInt16LE(zip64Values.length ? 45 : 20, 4);
+        header.writeUInt16LE(zip64Values.length ? 45 : 20, 6);
+        header.writeUInt16LE(0x0800 | (entry.descriptor ? 0x0008 : 0), 8);
         header.writeUInt16LE(0, 10);
         header.writeUInt16LE(entry.dosTime, 12);
         header.writeUInt16LE(entry.dosDate, 14);
         header.writeUInt32LE(entry.crc, 16);
-        header.writeUInt32LE(entry.size, 20);
-        header.writeUInt32LE(entry.size, 24);
+        header.writeUInt32LE(entry.size >= ZIP64_LIMIT ? ZIP64_LIMIT : entry.size, 20);
+        header.writeUInt32LE(entry.size >= ZIP64_LIMIT ? ZIP64_LIMIT : entry.size, 24);
         header.writeUInt16LE(entry.nameBuffer.length, 28);
-        header.writeUInt32LE(entry.offset, 42);
+        header.writeUInt16LE(extra.length, 30);
+        header.writeUInt32LE(entry.offset >= ZIP64_LIMIT ? ZIP64_LIMIT : entry.offset, 42);
         await emit(header);
         await emit(entry.nameBuffer);
+        if (extra.length) await emit(extra);
+      }
+      const centralSize = offset - centralStart;
+      const needsZip64End = central.length >= 0xffff || centralStart >= ZIP64_LIMIT || centralSize >= ZIP64_LIMIT;
+      if (needsZip64End) {
+        const zip64EndOffset = offset;
+        const zip64End = Buffer.alloc(56);
+        zip64End.writeUInt32LE(0x06064b50, 0);
+        zip64End.writeBigUInt64LE(44n, 4); // size of record after this field
+        zip64End.writeUInt16LE(45, 12);
+        zip64End.writeUInt16LE(45, 14);
+        zip64End.writeBigUInt64LE(BigInt(central.length), 24);
+        zip64End.writeBigUInt64LE(BigInt(central.length), 32);
+        zip64End.writeBigUInt64LE(BigInt(centralSize), 40);
+        zip64End.writeBigUInt64LE(BigInt(centralStart), 48);
+        await emit(zip64End);
+        const locator = Buffer.alloc(20);
+        locator.writeUInt32LE(0x07064b50, 0);
+        locator.writeBigUInt64LE(BigInt(zip64EndOffset), 8);
+        locator.writeUInt32LE(1, 16);
+        await emit(locator);
       }
       const end = Buffer.alloc(22);
       end.writeUInt32LE(0x06054b50, 0);
-      end.writeUInt16LE(central.length, 8);
-      end.writeUInt16LE(central.length, 10);
-      end.writeUInt32LE(offset - centralStart, 12);
-      end.writeUInt32LE(centralStart, 16);
+      end.writeUInt16LE(Math.min(central.length, 0xffff), 8);
+      end.writeUInt16LE(Math.min(central.length, 0xffff), 10);
+      end.writeUInt32LE(Math.min(centralSize, ZIP64_LIMIT), 12);
+      end.writeUInt32LE(Math.min(centralStart, ZIP64_LIMIT), 16);
       await emit(end);
       return { entries: central.length, bytes: offset };
     },
@@ -650,7 +1018,45 @@ function archiveRange({ scope, month, date }) {
   throw photoError(400, "下载范围无效");
 }
 
-export function createPhotoService({ objectStore, metadataStore, idFactory = randomUUID, clock = Date.now }) {
+export function createPhotoService({
+  objectStore, metadataStore, idFactory = randomUUID, clock = Date.now,
+  videoPartBytes = PHOTO_LIMITS.videoPartBytes,
+}) {
+  // Declared-but-not-yet-completed videos, keyed by the future photo id.
+  // In-memory only: a server restart drops pending declarations (and their
+  // presigned part URLs stop being completable) and the client simply
+  // re-inits. No metadata row exists until complete succeeds; an abandoned
+  // multipart upload is aborted on expiry/abort so parts do not linger.
+  const pendingVideos = new Map();
+  const PENDING_VIDEO_TTL_MS = 2 * 60 * 60_000;
+  const VIDEO_PART_URL_TTL_SECONDS = 2 * 60 * 60;
+  const ORIGINAL_URL_TTL_SECONDS = 60 * 60;
+  async function sweepPendingVideos() {
+    const now = clock();
+    for (const [id, pending] of pendingVideos) {
+      if (pending.completing) continue;
+      if (now - pending.createdAt > PENDING_VIDEO_TTL_MS) {
+        pendingVideos.delete(id);
+        await objectStore.abortMultipart(pending.photo.originalKey, pending.multipartId)
+          .catch(() => undefined);
+      }
+    }
+  }
+  function pendingVideoFor(account, uploadId) {
+    const pending = validId(uploadId) ? pendingVideos.get(uploadId) : null;
+    if (!pending || pending.accountId !== account.id) {
+      throw photoError(404, "视频上传已过期，请重新选择视频上传");
+    }
+    return pending;
+  }
+  async function openObjectStream(key, range = null) {
+    if (typeof objectStore.getStream === "function") {
+      return objectStore.getStream(key, { range });
+    }
+    const object = await objectStore.get(key);
+    if (!object) return null;
+    return { status: 200, body: [object.body], contentType: object.contentType, contentLength: object.body.length, contentRange: null };
+  }
   async function deleteObjects(photos) {
     const keys = photos.flatMap((photo) => [photo.originalKey, photo.thumbnailKey]);
     // Bounded concurrency: deleting a whole baby/account may mean many keys.
@@ -682,6 +1088,9 @@ export function createPhotoService({ objectStore, metadataStore, idFactory = ran
         thumbnailSizeBytes: validated.thumbnailBuffer.length,
         originalKey: `${prefix}/original.jpg`,
         thumbnailKey: `${prefix}/thumbnail.jpg`,
+        mediaType: "photo",
+        contentType: "image/jpeg",
+        durationMs: null,
       };
       const storedKeys = [];
       try {
@@ -696,6 +1105,142 @@ export function createPhotoService({ objectStore, metadataStore, idFactory = ran
         throw error;
       }
       return publicPhoto(photo);
+    },
+
+    /**
+     * Step 1 of video upload: validate the declaration + thumbnail, open
+     * an R2 multipart upload and hand back one presigned PUT URL per part.
+     * The browser uploads the parts straight to R2; no video byte passes
+     * through this server. No metadata row exists yet.
+     */
+    async initVideoUpload(account, input) {
+      const validated = validateVideoInit(input, account, clock());
+      await sweepPendingVideos();
+      const mine = [...pendingVideos.values()].filter((pending) => pending.accountId === account.id);
+      if (mine.length >= 5) throw photoError(429, "同时上传的视频太多了，请等当前视频传完再试");
+      const id = idFactory();
+      if (!validId(id) || pendingVideos.has(id)) throw photoError(500, "视频保存失败，请稍后重试");
+      const prefix = `accounts/${account.id}/babies/${validated.babyId}/${id}`;
+      const photo = {
+        id,
+        accountId: account.id,
+        babyId: validated.babyId,
+        localDate: validated.localDate,
+        takenAt: validated.takenAt,
+        createdAt: clock(),
+        width: validated.width,
+        height: validated.height,
+        sizeBytes: validated.sizeBytes,
+        thumbnailWidth: validated.thumbnailWidth,
+        thumbnailHeight: validated.thumbnailHeight,
+        thumbnailSizeBytes: validated.thumbnailBuffer.length,
+        originalKey: `${prefix}/original.${VIDEO_CONTENT_TYPES[validated.contentType]}`,
+        thumbnailKey: `${prefix}/thumbnail.jpg`,
+        mediaType: "video",
+        contentType: validated.contentType,
+        durationMs: validated.durationMs,
+      };
+      const partCount = Math.ceil(validated.sizeBytes / videoPartBytes);
+      let multipartId = null;
+      try {
+        multipartId = await objectStore.createMultipart(photo.originalKey, validated.contentType);
+        const parts = [];
+        for (let partNumber = 1; partNumber <= partCount; partNumber += 1) {
+          parts.push({
+            partNumber,
+            sizeBytes: Math.min(videoPartBytes, validated.sizeBytes - (partNumber - 1) * videoPartBytes),
+            url: objectStore.presign("PUT", photo.originalKey, {
+              expiresSeconds: VIDEO_PART_URL_TTL_SECONDS,
+              query: { partNumber: String(partNumber), uploadId: multipartId },
+            }),
+          });
+        }
+        pendingVideos.set(id, {
+          id, accountId: account.id, validated, photo, multipartId,
+          partCount, createdAt: clock(), completing: false,
+        });
+        return {
+          uploadId: id,
+          maxBytes: PHOTO_LIMITS.maxVideoBytes,
+          partSizeBytes: videoPartBytes,
+          partCount,
+          parts,
+          expiresAt: clock() + PENDING_VIDEO_TTL_MS,
+        };
+      } catch (error) {
+        if (multipartId) {
+          await objectStore.abortMultipart(photo.originalKey, multipartId).catch(() => undefined);
+        }
+        throw error;
+      }
+    },
+
+    /**
+     * Step 2: the browser has PUT every part straight to R2 and reports
+     * the ETags. Validate the part list against the declaration, complete
+     * the multipart upload, HEAD the object to confirm the stored size is
+     * exactly what was declared, then store thumbnail + metadata. Any
+     * failure removes the object/thumbnail: no orphans, no metadata.
+     */
+    async completeVideoUpload(account, uploadId, input) {
+      await sweepPendingVideos();
+      const pending = pendingVideoFor(account, uploadId);
+      if (pending.completing) throw photoError(409, "这个视频正在保存中");
+      const parts = input?.parts;
+      if (!Array.isArray(parts) || parts.length !== pending.partCount) {
+        throw photoError(400, "视频分片不完整，请重新上传");
+      }
+      const seen = new Set();
+      const normalized = [];
+      for (const part of parts) {
+        const partNumber = part?.partNumber;
+        const etag = typeof part?.etag === "string" ? part.etag.trim() : "";
+        if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > pending.partCount ||
+            seen.has(partNumber) || !etag || etag.length > 256) {
+          throw photoError(400, "视频分片不完整，请重新上传");
+        }
+        seen.add(partNumber);
+        normalized.push({ partNumber, etag });
+      }
+      normalized.sort((a, b) => a.partNumber - b.partNumber);
+      pending.completing = true;
+      const { photo, validated } = pending;
+      let completed = false;
+      let thumbnailStored = false;
+      try {
+        await objectStore.completeMultipart(photo.originalKey, pending.multipartId, normalized);
+        completed = true;
+        const head = await objectStore.head(photo.originalKey);
+        if (!head || head.contentLength !== validated.sizeBytes) {
+          throw photoError(400, "视频大小与申报不一致，请重新上传");
+        }
+        await objectStore.put(photo.thumbnailKey, validated.thumbnailBuffer, "image/jpeg");
+        thumbnailStored = true;
+        await metadataStore.insert(photo);
+      } catch (error) {
+        if (!completed) {
+          // Completion may have succeeded despite a lost/error response;
+          // abort what is left and delete any object that did land.
+          await objectStore.abortMultipart(photo.originalKey, pending.multipartId)
+            .catch(() => undefined);
+        }
+        await objectStore.delete(photo.originalKey).catch(() => undefined);
+        if (thumbnailStored) await objectStore.delete(photo.thumbnailKey).catch(() => undefined);
+        throw error;
+      } finally {
+        pendingVideos.delete(pending.id);
+      }
+      return publicPhoto(photo);
+    },
+
+    /** Abandon a pending upload: abort the R2 multipart, drop the state. */
+    async abortVideoUpload(account, uploadId) {
+      await sweepPendingVideos();
+      const pending = pendingVideoFor(account, uploadId);
+      if (pending.completing) throw photoError(409, "这个视频正在保存中");
+      pendingVideos.delete(pending.id);
+      await objectStore.abortMultipart(pending.photo.originalKey, pending.multipartId);
+      return { ok: true, id: pending.id };
     },
 
     async list(account, { babyId, date }) {
@@ -721,9 +1266,72 @@ export function createPhotoService({ objectStore, metadataStore, idFactory = ran
       const key = variant === "original" ? photo.originalKey : photo.thumbnailKey;
       const object = await objectStore.get(key);
       if (!object) throw photoError(404, "照片文件不存在");
-      return { photo: publicPhoto(photo), body: object.body, contentType: "image/jpeg" };
+      return { photo: publicPhoto(photo), body: object.body, contentType: variant === "original" ? normalizeMediaRecord(photo).contentType : "image/jpeg" };
     },
 
+
+    /** Metadata for one original, without fetching bytes (HEAD checks). */
+    async getOriginal(account, id) {
+      if (!validId(id)) throw photoError(404, "照片不存在");
+      const photo = await metadataStore.get(account.id, id);
+      if (!photo) throw photoError(404, "照片不存在");
+      return publicPhoto(photo);
+    },
+
+    /**
+     * Presigned GET URL for one original (about 1 hour), issued only after
+     * the account check. Playback/download then run browser-direct against
+     * R2, which answers Range requests itself; Render bandwidth is not
+     * involved. The signed response-content-disposition keeps the dated
+     * filename and extension on direct downloads.
+     */
+    async getOriginalUrl(account, id, { download = false } = {}) {
+      if (!validId(id)) throw photoError(404, "照片不存在");
+      const photo = await metadataStore.get(account.id, id);
+      if (!photo) throw photoError(404, "照片不存在");
+      const normalized = normalizeMediaRecord(photo);
+      const filename = photoDownloadFilename(normalized);
+      const url = objectStore.presign("GET", photo.originalKey, {
+        expiresSeconds: ORIGINAL_URL_TTL_SECONDS,
+        query: {
+          "response-content-disposition":
+            `${download ? "attachment" : "inline"}; filename="${filename}"`,
+          "response-content-type": normalized.contentType,
+        },
+      });
+      return { url, photo: publicPhoto(photo), filename, expiresAt: clock() + ORIGINAL_URL_TTL_SECONDS * 1000 };
+    },
+
+    /**
+     * Stream one original, honoring a single Range header so <video> can
+     * seek. Returns { status: 416 } for an unsatisfiable range; otherwise
+     * status 200/206 with a body stream the route pipes to the client.
+     */
+    async getOriginalStream(account, id, rangeHeader = null) {
+      if (!validId(id)) throw photoError(404, "照片不存在");
+      const photo = await metadataStore.get(account.id, id);
+      if (!photo) throw photoError(404, "照片不存在");
+      const range = parseRangeHeader(rangeHeader, photo.sizeBytes);
+      if (range === "invalid") {
+        return { status: 416, photo: publicPhoto(photo), body: null, contentRange: `bytes */${photo.sizeBytes}` };
+      }
+      const object = await openObjectStream(
+        photo.originalKey,
+        range ? `bytes=${range.start}-${range.end}` : null,
+      );
+      if (!object) throw photoError(404, "照片文件不存在");
+      if (object.status === 416) {
+        return { status: 416, photo: publicPhoto(photo), body: null, contentRange: `bytes */${photo.sizeBytes}` };
+      }
+      return {
+        status: range ? 206 : 200,
+        photo: publicPhoto(photo),
+        body: object.body,
+        contentType: normalizeMediaRecord(photo).contentType,
+        contentLength: range ? range.end - range.start + 1 : photo.sizeBytes,
+        contentRange: range ? `bytes ${range.start}-${range.end}/${photo.sizeBytes}` : null,
+      };
+    },
 
     /**
      * Resolve a bulk-download request to this account's own photos only.
@@ -735,7 +1343,7 @@ export function createPhotoService({ objectStore, metadataStore, idFactory = ran
       const photos = await metadataStore.listRange({
         accountId: account.id, babyId, from: range.from, to: range.to,
       });
-      if (!photos.length) throw photoError(404, "这个范围还没有照片");
+      if (!photos.length) throw photoError(404, "这个范围还没有照片或视频");
       return {
         photos,
         count: photos.length,
@@ -755,15 +1363,17 @@ export function createPhotoService({ objectStore, metadataStore, idFactory = ran
       const skipped = [];
       let written = 0;
       for (const photo of prepared.photos) {
-        const object = await objectStore.get(photo.originalKey);
-        if (!object) { skipped.push(photoArchiveEntryName(photo)); continue; }
-        await zip.add(photoArchiveEntryName(photo), object.body, photo.takenAt);
+        const object = await openObjectStream(photo.originalKey);
+        if (!object || object.status === 416) { skipped.push(photoArchiveEntryName(photo)); continue; }
+        // Streamed with a data descriptor: a 500 MB video entry never sits
+        // whole in memory, only the chunks R2 hands us.
+        await zip.addStream(photoArchiveEntryName(photo), photo.sizeBytes, photo.takenAt, object.body);
         written += 1;
       }
       if (skipped.length) {
         await zip.add(
           "missing-photos.txt",
-          Buffer.from(`以下照片文件在存储中缺失，未包含在本压缩包内：\n${skipped.join("\n")}\n`, "utf8"),
+          Buffer.from(`以下照片/视频文件在存储中缺失，未包含在本压缩包内：\n${skipped.join("\n")}\n`, "utf8"),
           Date.now(),
         );
       }

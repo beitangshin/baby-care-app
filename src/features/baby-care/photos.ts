@@ -13,6 +13,52 @@ export interface PhotoMetadata {
   thumbnailWidth: number;
   thumbnailHeight: number;
   thumbnailSizeBytes: number;
+  // Optional so rows from an older server still parse; absent = photo.
+  mediaType?: "photo" | "video";
+  contentType?: string;
+  durationMs?: number | null;
+}
+
+export function isVideo(photo: Pick<PhotoMetadata, "mediaType">): boolean {
+  return photo.mediaType === "video";
+}
+
+export const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+
+const VIDEO_EXTENSIONS: Record<string, string> = {
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "video/x-m4v": "m4v",
+  "video/3gpp": "3gp",
+  "video/mpeg": "mpg",
+};
+
+const VIDEO_TYPES_BY_EXTENSION: Record<string, string> = {
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  m4v: "video/x-m4v",
+  "3gp": "video/3gpp",
+  mpg: "video/mpeg",
+  mpeg: "video/mpeg",
+};
+
+/** Container type for a picked file; some pickers leave File.type empty. */
+export function videoContentType(file: Pick<File, "name" | "type">): string | null {
+  if (file.type && VIDEO_EXTENSIONS[file.type]) return file.type;
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return VIDEO_TYPES_BY_EXTENSION[extension] ?? null;
+}
+
+export function formatDuration(durationMs: number | null | undefined): string {
+  if (!durationMs || !Number.isFinite(durationMs) || durationMs <= 0) return "";
+  const totalSeconds = Math.round(durationMs / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return `${minutes}:${String(seconds).padStart(2, "0")}`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}:${String(minutes % 60).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
 export interface PhotoStatus {
@@ -169,7 +215,7 @@ export function parseExifDateTime(input: ArrayBuffer | Uint8Array): ExifDateTime
 export interface AssignedPhotoDate {
   localDate: string;
   takenAt: number;
-  source: "exif" | "selected";
+  source: "exif" | "selected" | "file";
 }
 
 /**
@@ -204,6 +250,34 @@ export function assignPhotoDate(input: {
   };
 }
 
+/**
+ * Assign a video to a calendar day. Files picked from the iOS photo library
+ * carry the capture time as lastModified, so use it when plausible;
+ * otherwise fall back to the selected calendar date.
+ */
+export function assignVideoDate(input: {
+  lastModified: number;
+  selectedDate: string;
+  timeZone: string;
+  now?: number;
+}): AssignedPhotoDate {
+  const now = input.now ?? Date.now();
+  if (Number.isFinite(input.lastModified) &&
+      input.lastModified >= Date.UTC(2000, 0, 1) &&
+      input.lastModified <= now + 24 * 60 * 60_000) {
+    return {
+      localDate: epochToLocal(input.lastModified, input.timeZone).date,
+      takenAt: Math.round(input.lastModified),
+      source: "file",
+    };
+  }
+  return {
+    localDate: input.selectedDate,
+    takenAt: localDateTimeToEpoch(input.selectedDate, "12:00", input.timeZone),
+    source: "selected",
+  };
+}
+
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
@@ -213,13 +287,13 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
       headers: { Accept: "application/json", ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     });
   } catch {
-    throw new Error("照片服务连接失败，请检查网络后重试");
+    throw new Error("照片/视频服务连接失败，请检查网络后重试");
   }
   const payload = await response.json().catch(() => null) as { error?: string } | T | null;
   if (!response.ok) {
     const message = payload && typeof payload === "object" && "error" in payload && typeof payload.error === "string"
       ? payload.error
-      : "照片操作失败，请稍后重试";
+      : "照片/视频操作失败，请稍后重试";
     throw new Error(message);
   }
   return payload as T;
@@ -388,47 +462,79 @@ export function photoDownloadPath(id: string): string {
 }
 
 /** Fallback filename from metadata, mirroring the server's dated name. */
-export function photoDownloadFilename(photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt">): string {
+export function photoDownloadFilename(
+  photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt" | "mediaType" | "contentType">,
+): string {
   const time = new Date(photo.takenAt).toISOString().slice(11, 19).replace(/:/g, "");
   const suffix = photo.id.replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "photo";
-  return `${photo.localDate}_${time}_${suffix}.jpg`;
+  const extension = isVideo(photo) ? VIDEO_EXTENSIONS[photo.contentType ?? ""] ?? "mp4" : "jpg";
+  return `${photo.localDate}_${time}_${suffix}.${extension}`;
+}
+
+export interface OriginalUrl {
+  url: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  mediaType: "photo" | "video";
+  expiresAt: number;
 }
 
 /**
- * Download one stored original as a JPG file (not a ZIP). Always fetch the
- * blob and offer it through the system share sheet when available: on iOS
- * that gives "Save Image" straight into Photos, whereas handing the GET to
- * the browser download manager navigates the PWA to a file preview with no
- * way back and saves into Files instead of the photo library.
+ * Ask the server (session-checked) for a short-lived presigned R2 URL for
+ * one original. Bytes then move browser-direct; Render bandwidth is not
+ * involved in playback or downloads.
+ */
+export function fetchOriginalUrl(id: string, download = false): Promise<OriginalUrl> {
+  const query = new URLSearchParams({ url: "1" });
+  if (download) query.set("download", "1");
+  return requestJson<OriginalUrl>(`/api/photos/${encodeURIComponent(id)}/original?${query}`);
+}
+
+/** Above this, a download goes straight to disk instead of a page blob. */
+export const MAX_BLOB_DOWNLOAD_BYTES = 200 * 1024 * 1024;
+
+export function shouldBlobDownload(sizeBytes: number): boolean {
+  return sizeBytes <= MAX_BLOB_DOWNLOAD_BYTES;
+}
+
+/**
+ * Download one stored original (photo JPG or video file, not a ZIP) via a
+ * presigned R2 URL. Up to 200 MB the blob goes through the system share
+ * sheet (iOS "Save Image" / "Save Video" into Photos); larger files use an
+ * anchor straight to the signed URL, whose response-content-disposition
+ * keeps the dated filename and extension while the browser streams it to
+ * Files without holding it in page memory.
  */
 export async function downloadPhotoOriginal(
-  photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt">,
+  photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt" | "mediaType" | "contentType" | "sizeBytes">,
 ): Promise<{ filename: string }> {
-  const path = photoDownloadPath(photo.id);
-  let head: Response;
-  try {
-    head = await fetch(`${API_BASE}${path}`, { method: "HEAD", credentials: "include" });
-  } catch {
-    throw new Error("照片下载连接失败，请检查网络后重试");
+  const signed = await fetchOriginalUrl(photo.id, true).catch(() => {
+    throw new Error("照片/视频下载连接失败，请检查网络后重试");
+  });
+  const filename = signed.filename || photoDownloadFilename(photo);
+  const contentType = signed.contentType ||
+    (isVideo(photo) ? photo.contentType ?? "video/mp4" : "image/jpeg");
+  if (!shouldBlobDownload(signed.sizeBytes ?? photo.sizeBytes ?? 0)) {
+    const anchor = document.createElement("a");
+    anchor.href = signed.url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return { filename };
   }
-  if (!head.ok) throw await archiveError(head);
-  const filename = archiveFilenameFromDisposition(
-    head.headers.get("Content-Disposition"),
-    photoDownloadFilename(photo),
-  );
-
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
-      credentials: "include",
-      headers: { Accept: "image/jpeg" },
-    });
+    // No credentials: the signature is the credential, and R2 CORS answers
+    // the app origins for plain GETs.
+    response = await fetch(signed.url, { headers: { Accept: contentType } });
   } catch {
-    throw new Error("照片下载连接失败，请检查网络后重试");
+    throw new Error("照片/视频下载连接失败，请检查网络后重试");
   }
-  if (!response.ok) throw await archiveError(response);
+  if (!response.ok) throw new Error("照片/视频下载失败，请稍后重试");
   const blob = await response.blob();
-  await saveFileViaShareOrDownload(blob, filename, "image/jpeg");
+  await saveFileViaShareOrDownload(blob, filename, contentType);
   return { filename };
 }
 
@@ -555,6 +661,239 @@ export async function processAndUploadPhoto(
   } finally {
     decoded.close();
   }
+}
+
+
+interface ProbedVideo {
+  width: number;
+  height: number;
+  durationMs: number;
+  thumbnail: { blob: Blob; width: number; height: number };
+}
+
+/**
+ * Read video metadata and grab one frame as the JPEG thumbnail. If the
+ * browser cannot decode the codec for a frame (e.g. HEVC in desktop
+ * Chrome), fall back to a plain dark thumbnail: the original still uploads
+ * untouched and plays on devices that support it.
+ */
+async function probeVideo(file: File): Promise<ProbedVideo> {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "metadata";
+  try {
+    const metadata = await new Promise<{ width: number; height: number; durationMs: number }>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("这个视频无法读取，请换一个试试")), 20_000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve({
+          width: video.videoWidth,
+          height: video.videoHeight,
+          durationMs: Math.round(video.duration * 1000),
+        });
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("这个视频无法读取，请换一个试试"));
+      };
+      video.src = url;
+    });
+    if (!metadata.width || !metadata.height || !Number.isFinite(metadata.durationMs) || metadata.durationMs <= 0) {
+      throw new Error("这个视频无法读取，请换一个试试");
+    }
+    let thumbnail: ProbedVideo["thumbnail"] | null = null;
+    try {
+      // Seek slightly in: the very first frame is often black.
+      const target = Math.min(1, metadata.durationMs / 2000);
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error("seek timeout")), 10_000);
+        video.onseeked = () => { window.clearTimeout(timer); resolve(); };
+        video.onerror = () => { window.clearTimeout(timer); reject(new Error("seek failed")); };
+        video.currentTime = target;
+      });
+      thumbnail = await renderJpeg(video, metadata.width, metadata.height, 480, 450_000);
+    } catch {
+      thumbnail = null;
+    }
+    if (!thumbnail) {
+      const { width, height } = resizeDimensions(metadata.width, metadata.height, 480);
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("视频处理失败，请稍后重试");
+      context.fillStyle = "#16213d";
+      context.fillRect(0, 0, width, height);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+      if (!blob) throw new Error("视频处理失败，请稍后重试");
+      thumbnail = { blob, width, height };
+    }
+    return { ...metadata, thumbnail };
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+export interface UploadProgress {
+  loadedBytes: number;
+  totalBytes: number;
+}
+
+export interface VideoUploadPart {
+  partNumber: number;
+  sizeBytes: number;
+  url: string;
+}
+
+/**
+ * Validate the server's part plan against the picked file and return the
+ * byte slice for each part. A plan that does not add up to the file size
+ * must never be uploaded against.
+ */
+export function planVideoParts(
+  fileSize: number,
+  parts: VideoUploadPart[],
+): Array<{ partNumber: number; url: string; start: number; end: number }> {
+  if (!parts.length) throw new Error("视频上传初始化失败，请重新上传");
+  const sorted = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+  let offset = 0;
+  const planned = sorted.map((part, index) => {
+    if (part.partNumber !== index + 1 || !Number.isInteger(part.sizeBytes) ||
+        part.sizeBytes <= 0 || !part.url) {
+      throw new Error("视频上传初始化失败，请重新上传");
+    }
+    const slice = { partNumber: part.partNumber, url: part.url, start: offset, end: offset + part.sizeBytes };
+    offset += part.sizeBytes;
+    return slice;
+  });
+  if (offset !== fileSize) throw new Error("视频上传初始化失败，请重新上传");
+  return planned;
+}
+
+function putPartDirect(
+  url: string,
+  body: Blob,
+  contentType: string,
+  onLoaded: (loadedBytes: number) => void,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    // No withCredentials: the presigned URL is the credential. The ETag
+    // response header is readable because the bucket CORS exposes it.
+    xhr.setRequestHeader("Content-Type", contentType);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onLoaded(event.loaded);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const etag = xhr.getResponseHeader("ETag");
+        if (etag) resolve(etag);
+        else reject(new Error("视频上传失败，请稍后重试"));
+      } else {
+        reject(new Error("视频上传失败，请稍后重试"));
+      }
+    };
+    xhr.onerror = () => reject(new Error("视频上传连接失败，请检查网络后重试"));
+    xhr.onabort = () => reject(new Error("视频上传已中断，请重新上传"));
+    xhr.send(body);
+  });
+}
+
+/**
+ * Upload one video untouched, browser-direct to R2: init declares the
+ * metadata + thumbnail frame and returns presigned per-part PUT URLs, the
+ * parts go straight to R2 (progress aggregated across parts, one retry
+ * per part), then complete reports the ETags and the server verifies the
+ * stored size before writing metadata. Any failure aborts the multipart
+ * upload server-side so no parts linger. No base64, no transcoding, and
+ * no video byte passes through Render.
+ */
+export async function processAndUploadVideo(
+  file: File,
+  input: { babyId: string; selectedDate: string; timeZone: string },
+  onProgress?: (progress: UploadProgress) => void,
+): Promise<UploadedPhotoResult> {
+  const contentType = videoContentType(file);
+  if (!contentType) throw new Error("不支持这种视频格式，请选择 MP4、MOV 或 WebM 视频");
+  if (file.size <= 0) throw new Error("这个视频是空文件，请换一个试试");
+  if (file.size > MAX_VIDEO_BYTES) {
+    throw new Error("视频太大了，单个视频不能超过 500MB，请截短或压缩后再上传");
+  }
+  const assigned = assignVideoDate({
+    lastModified: file.lastModified,
+    selectedDate: input.selectedDate,
+    timeZone: input.timeZone,
+  });
+  const probed = await probeVideo(file);
+  const init = await requestJson<{ uploadId: string; parts: VideoUploadPart[] }>(
+    "/api/photos/video/init",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        babyId: input.babyId,
+        localDate: assigned.localDate,
+        takenAt: assigned.takenAt,
+        width: probed.width,
+        height: probed.height,
+        durationMs: probed.durationMs,
+        contentType,
+        sizeBytes: file.size,
+        thumbnail: { contentType: "image/jpeg", dataBase64: await blobToBase64(probed.thumbnail.blob) },
+      }),
+    },
+  );
+  try {
+    const planned = planVideoParts(file.size, init.parts ?? []);
+    const completed: Array<{ partNumber: number; etag: string }> = [];
+    let completedBytes = 0;
+    for (const part of planned) {
+      const body = file.slice(part.start, part.end);
+      const report = (loaded: number) =>
+        onProgress?.({ loadedBytes: completedBytes + loaded, totalBytes: file.size });
+      let etag: string;
+      try {
+        etag = await putPartDirect(part.url, body, contentType, report);
+      } catch {
+        // One retry per part: a dropped connection should not kill a
+        // 500 MB upload that is otherwise nearly done.
+        etag = await putPartDirect(part.url, body, contentType, report);
+      }
+      completed.push({ partNumber: part.partNumber, etag });
+      completedBytes = part.end;
+      onProgress?.({ loadedBytes: completedBytes, totalBytes: file.size });
+    }
+    const photo = await requestJson<PhotoMetadata>(
+      `/api/photos/video/${encodeURIComponent(init.uploadId)}/complete`,
+      { method: "POST", body: JSON.stringify({ parts: completed }) },
+    );
+    return { photo, assigned };
+  } catch (error) {
+    // Best effort: tell the server to abort the multipart upload so the
+    // already-uploaded parts do not linger in R2.
+    await requestJson(`/api/photos/video/${encodeURIComponent(init.uploadId)}/abort`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Upload one picked file, dispatching on photo vs video. */
+export async function processAndUploadMedia(
+  file: File,
+  input: { babyId: string; selectedDate: string; timeZone: string },
+  onProgress?: (progress: UploadProgress) => void,
+): Promise<UploadedPhotoResult> {
+  if (file.type.startsWith("video/") || videoContentType(file)) {
+    return processAndUploadVideo(file, input, onProgress);
+  }
+  if (file.type.startsWith("image/")) return processAndUploadPhoto(file, input);
+  throw new Error("只能上传照片或视频文件");
 }
 
 /**
