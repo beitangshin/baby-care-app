@@ -168,3 +168,27 @@ describe("delete baby permanently", () => {
     expect(service.listEvents()).toHaveLength(1);
   });
 });
+
+describe("mother waist and blood pressure records", () => {
+  it("stores waist and blood pressure and rejects out-of-range values", async () => {
+    const { service, baby } = await makeService();
+    const waist = await service.addEvent({ babyId: baby.id, category: "waist", localDate: "2026-01-02", localTime: "08:00", waistCm: 82.5 });
+    const bp = await service.addEvent({ babyId: baby.id, category: "bloodPressure", localDate: "2026-01-02", localTime: "08:05", systolic: 140, diastolic: 81, pulse: 73 });
+    expect(waist).toMatchObject({ waistCm: 82.5, systolic: null });
+    expect(bp).toMatchObject({ systolic: 140, diastolic: 81, pulse: 73, waistCm: null });
+    await expect(service.addEvent({ babyId: baby.id, category: "waist", localDate: "2026-01-02", localTime: "09:00", waistCm: 30 })).rejects.toThrow("腰围需在 40–200");
+    await expect(service.addEvent({ babyId: baby.id, category: "waist", localDate: "2026-01-02", localTime: "09:00" })).rejects.toThrow("请填写腰围");
+    await expect(service.addEvent({ babyId: baby.id, category: "bloodPressure", localDate: "2026-01-02", localTime: "09:00", systolic: 90, diastolic: 95 })).rejects.toThrow("舒张压必须小于收缩压");
+    await expect(service.addEvent({ babyId: baby.id, category: "bloodPressure", localDate: "2026-01-02", localTime: "09:00", systolic: 300, diastolic: 80 })).rejects.toThrow("收缩压需在 60–260");
+    await expect(service.addEvent({ babyId: baby.id, category: "feeding", localDate: "2026-01-02", localTime: "09:00", waistCm: 80 })).rejects.toThrow("腰围只能用于测腰围记录");
+  });
+
+  it("migrates legacy events without the new fields to nulls", async () => {
+    const { service, baby } = await makeService();
+    const created = await service.addEvent({ babyId: baby.id, category: "diaper", localDate: "2026-01-02", localTime: "08:00" });
+    const snapshot = structuredClone(service.getSnapshot()) as unknown as { events: Array<Record<string, unknown>> };
+    for (const event of snapshot.events) { delete event.waistCm; delete event.systolic; delete event.diastolic; delete event.pulse; }
+    const migrated = migrateBabyCareSnapshot(snapshot);
+    expect(migrated?.events[0]).toMatchObject({ id: created.id, waistCm: null, systolic: null, diastolic: null, pulse: null });
+  });
+});

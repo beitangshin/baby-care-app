@@ -10,6 +10,10 @@ export interface HandoffEvent {
   side?: FeedSide | null;
   amountMl?: number | null;
   diaperKind?: DiaperKind | null;
+  waistCm?: number | null;
+  systolic?: number | null;
+  diastolic?: number | null;
+  pulse?: number | null;
   durationMinutes?: number | null;
   endedAt?: number | null;
   completed: boolean;
@@ -27,7 +31,7 @@ export interface BabyCareHandoff<T extends HandoffEvent> {
   ongoingSleep: T | null;
 }
 
-const CATEGORIES: CareEventCategory[] = ["feeding", "pumping", "sleep", "diaper", "medicine", "note"];
+const CATEGORIES: CareEventCategory[] = ["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"];
 
 /**
  * Summarize what a caregiver taking over needs first: the most recent entry
@@ -100,9 +104,9 @@ export const FEED_SIDE_LABELS: Record<FeedSide, string> = {
   both: "双侧",
 };
 export const DIAPER_KIND_LABELS: Record<DiaperKind, string> = {
-  wet: "尿",
-  dirty: "便",
-  both: "尿+便",
+  wet: "湿",
+  dirty: "便便",
+  both: "都有",
 };
 
 /** One-line structured summary, e.g. "奶瓶 · 120 ml" or "亲喂 · 左侧 · 20 分钟". */
@@ -115,6 +119,9 @@ export function formatCareDetail(event: HandoffEvent): string {
   if (event.side) parts.push(FEED_SIDE_LABELS[event.side]);
   if (event.amountMl != null) parts.push(`${event.amountMl} ml`);
   if (event.diaperKind) parts.push(DIAPER_KIND_LABELS[event.diaperKind]);
+  if (event.waistCm != null) parts.push(`${event.waistCm} cm`);
+  if (event.systolic != null && event.diastolic != null) parts.push(`${event.systolic}/${event.diastolic}`);
+  if (event.pulse != null) parts.push(`脉搏 ${event.pulse}`);
   const minutes =
     event.durationMinutes ??
     (event.endedAt != null ? Math.round((event.endedAt - event.startsAt) / 60_000) : null);

@@ -82,8 +82,10 @@ describe("structured detail", () => {
   it("formats method, side, amount, diaper kind and duration", () => {
     expect(formatCareDetail(event({ feedingMethod: "bottle", amountMl: 120 }))).toBe("奶瓶 · 120 ml");
     expect(formatCareDetail(event({ feedingMethod: "breast", side: "left", durationMinutes: 20 }))).toBe("亲喂 · 左侧 · 20 分钟");
-    expect(formatCareDetail(event({ category: "diaper", diaperKind: "both" }))).toBe("尿+便");
+    expect(formatCareDetail(event({ category: "diaper", diaperKind: "both" }))).toBe("都有");
     expect(formatCareDetail(event({ category: "sleep", durationMinutes: 90 }))).toBe("1 小时 30 分钟");
+    expect(formatCareDetail(event({ category: "waist", waistCm: 82.5 }))).toBe("82.5 cm");
+    expect(formatCareDetail(event({ category: "bloodPressure", systolic: 140, diastolic: 81, pulse: 73 }))).toBe("140/81 · 脉搏 73");
     expect(formatCareDetail(event({}))).toBe("");
   });
 

@@ -19,7 +19,7 @@ const event = (overrides: Partial<CareEvent> = {}): CareEvent => ({
   feedingMethod: null,
   side: null,
   amountMl: null,
-  diaperKind: null,
+  diaperKind: null, waistCm: null, systolic: null, diastolic: null, pulse: null,
   note: null,
   completed: false,
   recurrence: { frequency: "daily", interval: 1, count: 3 },

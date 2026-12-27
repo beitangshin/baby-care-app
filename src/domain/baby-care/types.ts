@@ -1,6 +1,6 @@
 export const BABY_CARE_SCHEMA_VERSION = 1 as const;
 
-export const CARE_EVENT_CATEGORIES = ["feeding", "pumping", "sleep", "diaper", "medicine", "note"] as const;
+export const CARE_EVENT_CATEGORIES = ["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"] as const;
 export type CareEventCategory = (typeof CARE_EVENT_CATEGORIES)[number];
 
 export const FEEDING_METHODS = ["breast", "bottle", "solid"] as const;
@@ -50,6 +50,11 @@ export interface CareEvent {
   side: FeedSide | null;
   amountMl: number | null;
   diaperKind: DiaperKind | null;
+  /** Mother's postpartum tracking; null when not recorded or not applicable. */
+  waistCm: number | null;
+  systolic: number | null;
+  diastolic: number | null;
+  pulse: number | null;
   note: string | null;
   completed: boolean;
   recurrence: RecurrenceRule | null;
@@ -126,6 +131,10 @@ export interface NewCareEvent {
   side?: FeedSide | null;
   amountMl?: number | null;
   diaperKind?: DiaperKind | null;
+  waistCm?: number | null;
+  systolic?: number | null;
+  diastolic?: number | null;
+  pulse?: number | null;
   note?: string | null;
   completed?: boolean;
   recurrence?: RecurrenceRule | null;

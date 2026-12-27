@@ -265,7 +265,9 @@ export class BabyCareService {
             event.feedingMethod === source.feedingMethod &&
             event.side === source.side &&
             event.amountMl === source.amountMl &&
-            event.diaperKind === source.diaperKind,
+            event.diaperKind === source.diaperKind &&
+            event.waistCm === source.waistCm && event.systolic === source.systolic &&
+            event.diastolic === source.diastolic && event.pulse === source.pulse,
           );
           if (alreadyPresent) continue;
 
@@ -344,6 +346,8 @@ export class BabyCareService {
         endedAt,
         feedingMethod: input.feedingMethod ?? null, side: input.side ?? null,
         amountMl: input.amountMl ?? null, diaperKind: input.diaperKind ?? null,
+        waistCm: input.waistCm ?? null, systolic: input.systolic ?? null,
+        diastolic: input.diastolic ?? null, pulse: input.pulse ?? null,
         note: input.note?.trim() || null, completed: input.completed ?? false,
         recurrence: input.recurrence ?? null, occurrenceId: null, createdAt: now, updatedAt: now, deletedAt: null,
       };
@@ -363,6 +367,10 @@ export class BabyCareService {
         if (update.side === undefined) candidate.side = null;
         if (update.amountMl === undefined) candidate.amountMl = null;
         if (update.diaperKind === undefined) candidate.diaperKind = null;
+        if (update.waistCm === undefined) candidate.waistCm = null;
+        if (update.systolic === undefined) candidate.systolic = null;
+        if (update.diastolic === undefined) candidate.diastolic = null;
+        if (update.pulse === undefined) candidate.pulse = null;
         if (update.endedAt === undefined && update.category !== "sleep" && update.category !== "feeding") candidate.endedAt = null;
       }
       assertCareEvent(candidate);

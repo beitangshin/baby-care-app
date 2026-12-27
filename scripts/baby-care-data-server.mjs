@@ -24,7 +24,9 @@ const host = process.env.HOST ?? (process.env.NODE_ENV === "production" ? "0.0.0
 let writeQueue = Promise.resolve();
 
 // Keep the wire format aligned with migrateBabyCareSnapshot in src/domain/baby-care/storage.ts.
-const categories = new Set(["feeding", "pumping", "sleep", "diaper", "medicine", "note"]);
+const categories = new Set(["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"]);
+const optionalRange = (value, min, max, integer = false) => value === undefined || value === null ||
+  (Number.isFinite(value) && value >= min && value <= max && (!integer || Number.isInteger(value)));
 const feedingMethods = new Set(["breast", "bottle", "solid"]);
 const feedSides = new Set(["left", "right", "both"]);
 const diaperKinds = new Set(["wet", "dirty", "both"]);
@@ -55,6 +57,13 @@ function migrateBabyCareSnapshot(value) {
       optionalEnum(item.diaperKind, diaperKinds) &&
       (item.amountMl === undefined || item.amountMl === null ||
         (Number.isFinite(item.amountMl) && item.amountMl > 0 && item.amountMl <= 2000)) &&
+      optionalRange(item.waistCm, 40, 200) && optionalRange(item.systolic, 60, 260, true) &&
+      optionalRange(item.diastolic, 30, 160, true) && optionalRange(item.pulse, 30, 220, true) &&
+      (item.category !== "waist" || item.waistCm != null) &&
+      (item.category !== "bloodPressure" ||
+        (item.systolic != null && item.diastolic != null && item.diastolic < item.systolic)) &&
+      (item.waistCm == null || item.category === "waist") &&
+      ((item.systolic == null && item.diastolic == null && item.pulse == null) || item.category === "bloodPressure") &&
       (item.note === null || typeof item.note === "string") && typeof item.completed === "boolean" &&
       (item.recurrence === null || typeof item.recurrence === "object") &&
       (item.occurrenceId === null || typeof item.occurrenceId === "string") && Number.isFinite(item.createdAt) &&

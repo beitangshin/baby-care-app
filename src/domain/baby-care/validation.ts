@@ -56,6 +56,26 @@ export function assertCareEvent(input: NewCareEvent): void {
     if (!(DIAPER_KINDS as readonly string[]).includes(input.diaperKind)) throw new Error("尿布类型无效");
     if (input.category !== "diaper") throw new Error("尿布类型只能用于换尿布记录");
   }
+  if (input.waistCm !== undefined && input.waistCm !== null) {
+    if (!Number.isFinite(input.waistCm) || input.waistCm < 40 || input.waistCm > 200) throw new Error("腰围需在 40–200 cm 之间");
+    if (input.category !== "waist") throw new Error("腰围只能用于测腰围记录");
+  }
+  if (input.category === "waist" && (input.waistCm === undefined || input.waistCm === null)) throw new Error("请填写腰围（cm）");
+  const bpFields: Array<[string, number | null | undefined, number, number]> = [
+    ["收缩压", input.systolic, 60, 260],
+    ["舒张压", input.diastolic, 30, 160],
+    ["脉搏", input.pulse, 30, 220],
+  ];
+  for (const [label, value, min, max] of bpFields) {
+    if (value !== undefined && value !== null) {
+      if (!Number.isInteger(value) || value < min || value > max) throw new Error(`${label}需在 ${min}–${max} 之间`);
+      if (input.category !== "bloodPressure") throw new Error("血压只能用于记血压记录");
+    }
+  }
+  if (input.category === "bloodPressure") {
+    if (input.systolic == null || input.diastolic == null) throw new Error("请填写收缩压和舒张压");
+    if (input.diastolic >= input.systolic) throw new Error("舒张压必须小于收缩压");
+  }
   if (input.localDate !== undefined) assertLocalDateValue(input.localDate, "事件日期格式无效");
   if (input.localTime !== undefined) assertLocalTimeValue(input.localTime, "事件时间格式无效");
   if (input.timeZone !== undefined) assertTimeZone(input.timeZone);

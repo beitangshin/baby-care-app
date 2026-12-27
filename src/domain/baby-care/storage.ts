@@ -157,6 +157,10 @@ export function migrateBabyCareSnapshot(value: unknown): BabyCareSnapshot | null
       side: event.side ?? null,
       amountMl: event.amountMl ?? null,
       diaperKind: event.diaperKind ?? null,
+      waistCm: event.waistCm ?? null,
+      systolic: event.systolic ?? null,
+      diastolic: event.diastolic ?? null,
+      pulse: event.pulse ?? null,
     })),
     notes: structuredClone(notes),
     reminders: structuredClone(reminders),
@@ -189,13 +193,13 @@ function isValidEvent(value: unknown): boolean {
     // Events from a newer client with an unknown category are kept as-is so
     // syncing from this client cannot delete them; the UI ignores them.
     if (typeof value.category === "string" && value.category &&
-        !["feeding", "pumping", "sleep", "diaper", "medicine", "note"].includes(value.category)) {
+        !["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"].includes(value.category)) {
       const endedAt = value.endedAt ?? null;
       return endedAt === null || (Number.isFinite(endedAt) &&
         (endedAt as number) > (value.startsAt as number) &&
         (endedAt as number) - (value.startsAt as number) <= 24 * 60 * 60_000);
     }
-    assertCareEvent({ babyId: value.babyId, category: value.category as never, startsAt: value.startsAt as number, localDate: value.localDate, localTime: value.localTime, timeZone: value.timeZone, durationMinutes: value.durationMinutes as number | null, endedAt: (value.endedAt ?? null) as number | null, feedingMethod: (value.feedingMethod ?? null) as never, side: (value.side ?? null) as never, amountMl: (value.amountMl ?? null) as number | null, diaperKind: (value.diaperKind ?? null) as never, note: value.note, completed: value.completed, recurrence: value.recurrence as never });
+    assertCareEvent({ babyId: value.babyId, category: value.category as never, startsAt: value.startsAt as number, localDate: value.localDate, localTime: value.localTime, timeZone: value.timeZone, durationMinutes: value.durationMinutes as number | null, endedAt: (value.endedAt ?? null) as number | null, feedingMethod: (value.feedingMethod ?? null) as never, side: (value.side ?? null) as never, amountMl: (value.amountMl ?? null) as number | null, diaperKind: (value.diaperKind ?? null) as never, waistCm: (value.waistCm ?? null) as number | null, systolic: (value.systolic ?? null) as number | null, diastolic: (value.diastolic ?? null) as number | null, pulse: (value.pulse ?? null) as number | null, note: value.note, completed: value.completed, recurrence: value.recurrence as never });
     assertRecurrence(value.recurrence as never);
     return true;
   } catch { return false; }

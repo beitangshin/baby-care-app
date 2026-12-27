@@ -7,6 +7,8 @@ const emptyTotals = (): Record<CareEventCategory, number> => ({
   sleep: 0,
   diaper: 0,
   medicine: 0,
+  waist: 0,
+  bloodPressure: 0,
   note: 0,
 });
 

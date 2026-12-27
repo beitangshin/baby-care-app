@@ -232,7 +232,8 @@ describe("viewer mode over HTTP", () => {
       // Photo downloads stay available to viewers (503 here only because
       // photo storage is unconfigured in this test, never 403).
       expect((await call("/api/photos/archive?babyId=x&scope=all", { cookie: viewer })).status).not.toBe(403);
-      expect((await call("/api/baby-care", { method: "PUT", cookie: viewer, body: snapshot })).status).toBe(403);
+      const bpSnapshot = { ...snapshot, events: [{ id: "e1", babyId: "b1", category: "bloodPressure", startsAt: 1, localDate: "2026-12-27", localTime: "08:00", timeZone: "UTC", durationMinutes: null, endedAt: null, feedingMethod: null, side: null, amountMl: null, diaperKind: null, waistCm: null, systolic: 140, diastolic: 81, pulse: 73, note: null, completed: true, recurrence: null, occurrenceId: null, createdAt: 1, updatedAt: 1, deletedAt: null }] };
+      expect((await call("/api/baby-care", { method: "PUT", cookie: viewer, body: bpSnapshot })).status).toBe(403);
       expect((await call("/api/baby-care", { method: "DELETE", cookie: viewer })).status).toBe(403);
       expect((await call("/api/admin/import-local", { method: "POST", cookie: viewer, body: snapshot })).status).toBe(403);
       expect((await call("/api/photos", { method: "POST", cookie: viewer, body: {} })).status).toBe(403);

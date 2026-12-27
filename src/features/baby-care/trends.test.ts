@@ -100,3 +100,29 @@ describe("sleep duration from wake-up time", () => {
     expect(trends.sleepMinutes).toBe(180);
   });
 });
+
+describe("mother tracking trends", () => {
+  it("aggregates diaper kinds, medicine, last waist of day and mean blood pressure", () => {
+    const trends = buildTrends([
+      event({ category: "diaper", diaperKind: "wet" }),
+      event({ category: "diaper", diaperKind: "dirty" }),
+      event({ category: "diaper", diaperKind: "both" }),
+      event({ category: "diaper" }),
+      event({ category: "medicine" }),
+      event({ category: "waist", waistCm: 84, startsAt: NOW - 7_200_000 }),
+      event({ category: "waist", waistCm: 82.5, startsAt: NOW - 3_600_000 }),
+      event({ category: "bloodPressure", systolic: 140, diastolic: 81 }),
+      event({ category: "bloodPressure", systolic: 130, diastolic: 85 }),
+    ], END, 7, NOW);
+    const today = trends.days.at(-1);
+    expect(trends.diaperCount).toBe(4);
+    expect(trends.diaperWet).toBe(2);
+    expect(trends.diaperStool).toBe(2);
+    expect(trends.medicineCount).toBe(1);
+    expect(today?.waistCm).toBe(82.5);
+    expect(today?.systolic).toBe(135);
+    expect(today?.diastolic).toBe(83);
+    expect(trends.days[0]?.waistCm).toBeNull();
+    expect(trends.days[0]?.systolic).toBeNull();
+  });
+});

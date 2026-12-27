@@ -1,11 +1,15 @@
 import { addCalendarDays } from "../../domain/baby-care/time";
-import type { CareEventCategory } from "../../domain/baby-care/types";
+import type { CareEventCategory, DiaperKind } from "../../domain/baby-care/types";
 
 export interface TrendEvent {
   category: CareEventCategory;
   startsAt: number;
   localDate: string;
   amountMl?: number | null;
+  diaperKind?: DiaperKind | null;
+  waistCm?: number | null;
+  systolic?: number | null;
+  diastolic?: number | null;
   durationMinutes?: number | null;
   endedAt?: number | null;
   deletedAt: number | null;
@@ -18,7 +22,14 @@ export interface DailyTrend {
   sleepCount: number;
   sleepMinutes: number;
   diaperCount: number;
+  diaperWet: number;
+  diaperStool: number;
   medicineCount: number;
+  /** Last waist measurement of the day (cm); null when none. */
+  waistCm: number | null;
+  /** Mean of the day's readings, rounded; null when none. */
+  systolic: number | null;
+  diastolic: number | null;
   total: number;
 }
 
@@ -29,6 +40,9 @@ export interface TrendSummary {
   feedingMl: number;
   sleepMinutes: number;
   diaperCount: number;
+  diaperWet: number;
+  diaperStool: number;
+  medicineCount: number;
   /** Per calendar day in the period. */
   avgFeedingCount: number;
   avgFeedingMl: number;
@@ -52,7 +66,12 @@ function emptyDay(date: string): DailyTrend {
     sleepCount: 0,
     sleepMinutes: 0,
     diaperCount: 0,
+    diaperWet: 0,
+    diaperStool: 0,
     medicineCount: 0,
+    waistCm: null,
+    systolic: null,
+    diastolic: null,
     total: 0,
   };
 }
@@ -69,6 +88,8 @@ function aggregate<T extends TrendEvent>(
     const date = addCalendarDays(startDate, offset);
     byDate.set(date, emptyDay(date));
   }
+  const waistAt = new Map<string, number>();
+  const bpSum = new Map<string, { sys: number; dia: number; count: number }>();
   for (const event of events) {
     if (event.deletedAt !== null || event.startsAt > now) continue;
     const day = byDate.get(event.localDate);
@@ -84,9 +105,24 @@ function aggregate<T extends TrendEvent>(
         (event.endedAt != null ? Math.max(0, Math.round((event.endedAt - event.startsAt) / 60_000)) : 0);
     } else if (event.category === "diaper") {
       day.diaperCount += 1;
+      if (event.diaperKind === "wet" || event.diaperKind === "both") day.diaperWet += 1;
+      if (event.diaperKind === "dirty" || event.diaperKind === "both") day.diaperStool += 1;
     } else if (event.category === "medicine") {
       day.medicineCount += 1;
+    } else if (event.category === "waist" && event.waistCm != null) {
+      if (event.startsAt >= (waistAt.get(event.localDate) ?? -Infinity)) {
+        waistAt.set(event.localDate, event.startsAt);
+        day.waistCm = event.waistCm;
+      }
+    } else if (event.category === "bloodPressure" && event.systolic != null && event.diastolic != null) {
+      const acc = bpSum.get(event.localDate) ?? { sys: 0, dia: 0, count: 0 };
+      acc.sys += event.systolic; acc.dia += event.diastolic; acc.count += 1;
+      bpSum.set(event.localDate, acc);
     }
+  }
+  for (const [date, acc] of bpSum) {
+    const day = byDate.get(date);
+    if (day) { day.systolic = Math.round(acc.sys / acc.count); day.diastolic = Math.round(acc.dia / acc.count); }
   }
   return [...byDate.values()];
 }
@@ -126,6 +162,9 @@ export function buildTrends<T extends TrendEvent>(
     feedingMl,
     sleepMinutes,
     diaperCount,
+    diaperWet: sum(days, "diaperWet"),
+    diaperStool: sum(days, "diaperStool"),
+    medicineCount: sum(days, "medicineCount"),
     avgFeedingCount: feedingCount / dayCount,
     avgFeedingMl: feedingMl / dayCount,
     avgSleepMinutes: sleepMinutes / dayCount,
