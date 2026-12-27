@@ -189,3 +189,40 @@ export function formatChange(change: number | null): string {
   if (change === 0) return "与上期持平";
   return `较上期 ${change > 0 ? "+" : ""}${change}%`;
 }
+
+export type TrendChartKey = "feedingCount" | "feedingMl" | "sleep" | "diaper" | "medicine" | "waist" | "bloodPressure";
+
+export const TREND_CHART_OPTIONS: Array<{ key: TrendChartKey; label: string }> = [
+  { key: "feedingCount", label: "喂养次数" },
+  { key: "feedingMl", label: "奶量" },
+  { key: "sleep", label: "睡眠时长" },
+  { key: "diaper", label: "换尿布次数" },
+  { key: "medicine", label: "用药次数" },
+  { key: "waist", label: "妈妈腰围" },
+  { key: "bloodPressure", label: "妈妈血压" },
+];
+
+/** Sleep and diaper charts are hidden until the user turns them on. */
+export const DEFAULT_VISIBLE_TREND_CHARTS: TrendChartKey[] = ["feedingCount", "feedingMl", "medicine", "waist", "bloodPressure"];
+
+export const TREND_CHARTS_STORAGE_KEY = "baby-care-visible-trend-charts";
+
+/** Parse a stored selection; anything unusable falls back to the defaults.
+ * An empty array is a valid stored choice (user hid every chart). */
+export function parseVisibleTrendCharts(raw: string | null): TrendChartKey[] {
+  if (raw == null) return [...DEFAULT_VISIBLE_TREND_CHARTS];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_VISIBLE_TREND_CHARTS];
+    const valid = new Set(TREND_CHART_OPTIONS.map((option) => option.key));
+    return TREND_CHART_OPTIONS.map((option) => option.key).filter((key) => parsed.includes(key) && valid.has(key));
+  } catch {
+    return [...DEFAULT_VISIBLE_TREND_CHARTS];
+  }
+}
+
+export function toggleTrendChart(visible: readonly TrendChartKey[], key: TrendChartKey): TrendChartKey[] {
+  const next = new Set(visible);
+  if (next.has(key)) next.delete(key); else next.add(key);
+  return TREND_CHART_OPTIONS.map((option) => option.key).filter((item) => next.has(item));
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTrends, formatChange, formatHours, type TrendEvent } from "./trends";
+import { buildTrends, formatChange, formatHours, type TrendEvent, parseVisibleTrendCharts, toggleTrendChart } from "./trends";
 
 const NOW = Date.UTC(2026, 11, 12, 12, 0, 0);
 const END = "2026-12-12";
@@ -124,5 +124,28 @@ describe("mother tracking trends", () => {
     expect(today?.diastolic).toBe(83);
     expect(trends.days[0]?.waistCm).toBeNull();
     expect(trends.days[0]?.systolic).toBeNull();
+  });
+});
+
+describe("trend chart visibility", () => {
+  it("hides sleep and diaper charts by default", () => {
+    expect(parseVisibleTrendCharts(null)).toEqual(["feedingCount", "feedingMl", "medicine", "waist", "bloodPressure"]);
+  });
+
+  it("restores a stored selection, dropping unknown keys and keeping option order", () => {
+    expect(parseVisibleTrendCharts(JSON.stringify(["diaper", "sleep", "bogus", "feedingCount"]))).toEqual(["feedingCount", "sleep", "diaper"]);
+    expect(parseVisibleTrendCharts("[]")).toEqual([]);
+  });
+
+  it("falls back to defaults on corrupt storage", () => {
+    expect(parseVisibleTrendCharts("not json")).toEqual(parseVisibleTrendCharts(null));
+    expect(parseVisibleTrendCharts(JSON.stringify({ sleep: true }))).toEqual(parseVisibleTrendCharts(null));
+  });
+
+  it("toggles charts on and off", () => {
+    const defaults = parseVisibleTrendCharts(null);
+    expect(toggleTrendChart(defaults, "sleep")).toContain("sleep");
+    expect(toggleTrendChart(toggleTrendChart(defaults, "sleep"), "sleep")).toEqual(defaults);
+    expect(toggleTrendChart(defaults, "waist")).not.toContain("waist");
   });
 });

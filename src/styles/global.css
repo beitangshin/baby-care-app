@@ -2484,6 +2484,9 @@ button.calendar-grid__day {
 .trend-range { display: flex; gap: 0.25rem; padding: 0.25rem; background: #101a31; border: 1px solid #3a4b75; border-radius: 12px; }
 .trend-range button { padding: 0.4rem 0.65rem; color: var(--focus-muted); background: transparent; border: 0; border-radius: 9px; font-weight: 750; }
 .trend-range button.active { color: #11162a; background: var(--focus-accent-strong); }
+.trend-chart-picker { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.7rem 0 0.2rem; }
+.trend-chart-picker button { padding: 0.35rem 0.7rem; color: var(--focus-muted); background: #101a31; border: 1px solid #3a4b75; border-radius: 999px; font-size: 0.82rem; font-weight: 750; }
+.trend-chart-picker button.active { color: #11162a; background: var(--focus-accent-strong); border-color: var(--focus-accent-strong); }
 .trend-chart { margin-top: 0.4rem; }
 .trend-bars { display: flex; align-items: stretch; gap: 0.35rem; height: 9.5rem; padding: 0.7rem 0.6rem 0.5rem; background: #192440; border: 1px solid #2d3c60; border-radius: 14px; }
 .trend-bar-column { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 0.3rem; min-width: 0; }
