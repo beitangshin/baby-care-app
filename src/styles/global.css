@@ -2537,3 +2537,25 @@ button.calendar-grid__day {
 
 .photo-wall-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; justify-content: flex-end; }
 .photo-archive-button { margin: 0 0 0.8rem; }
+
+/* More view: profile card + grouped entries with subpages. */
+.more-view .action-card { margin-top: 0; }
+.more-view .action-card > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.more-view .action-card small { display: block; margin-top: 0.15rem; color: var(--focus-muted); line-height: 1.45; }
+.profile-card { display: flex; align-items: center; gap: 0.85rem; padding: 0.95rem; background: linear-gradient(150deg, #22335e, #172443); border: 1px solid #40527d; border-radius: 16px; }
+.profile-avatar { display: grid; flex: 0 0 auto; place-items: center; width: 3.2rem; height: 3.2rem; color: #11162a; background: var(--focus-accent-strong); border-radius: 50%; font-size: 1.35rem; font-weight: 850; }
+.profile-main { display: grid; gap: 0.2rem; min-width: 0; }
+.profile-main small { color: var(--focus-muted); line-height: 1.45; overflow-wrap: anywhere; }
+.profile-name-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.profile-name-row strong { color: var(--focus-text); font-size: 1.1rem; overflow-wrap: anywhere; }
+.profile-role { padding: 0.12rem 0.5rem; color: #bff7dc; background: #123728; border: 1px solid #2d7653; border-radius: 999px; font-size: 0.72rem; font-weight: 800; white-space: nowrap; }
+.profile-role.is-viewer { color: #ffe1b3; background: #3d2c10; border-color: #8a6420; }
+.more-group-entry > span:last-child { flex: 0 0 auto; color: var(--focus-muted); font-size: 1.25rem; }
+.more-subpage-heading { display: flex; align-items: center; gap: 0.8rem; margin-bottom: 0.2rem; }
+.more-subpage-heading h2 { margin: 0; font-size: 1.35rem; }
+.more-back { flex: 0 0 auto; padding: 0.5rem 0.75rem; color: var(--focus-text); background: #202d4c; border: 1px solid #40527d; border-radius: 999px; font-weight: 750; }
+.more-back:hover { background: #25365b; }
+.action-card.is-danger { border-color: #7a3548; }
+.action-card.is-danger strong { color: #ff9db0; }
+.action-card.is-danger:hover { background: #35203a; }
+.more-view .baby-actions { flex-wrap: wrap; justify-content: flex-end; }
