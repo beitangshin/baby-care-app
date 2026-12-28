@@ -184,8 +184,17 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
     if (downloading || !photos.length) return;
     setDownloading(true);
     try {
-      const result = await downloadPhotoArchive({ babyId, scope: "day", date });
-      report({ kind: "status", message: `已开始下载当天 ${result.count} 个照片/视频原文件（${result.filename}）。` });
+      let shownMb = -1;
+      const result = await downloadPhotoArchive({ babyId, scope: "day", date }, (received) => {
+        const mb = Math.floor(received / 1_048_576);
+        if (mb !== shownMb) {
+          shownMb = mb;
+          report({ kind: "status", message: `正在打包下载当天照片/视频…已接收 ${mb} MB` });
+        }
+      });
+      report({ kind: "status", message: result.mode === "blob"
+        ? `已打包当天 ${result.count} 个照片/视频原文件（${result.filename}），在弹出的分享面板里选“存储到文件”保存。`
+        : `已开始下载当天 ${result.count} 个照片/视频原文件（${result.filename}）。` });
     } catch (error) {
       report({ kind: "error", message: errorText(error) });
     } finally {
@@ -198,7 +207,9 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
     setDownloadingOriginal(true);
     try {
       const result = await downloadPhotoOriginal(photo);
-      report({ kind: "status", message: `已开始下载这个${isVideo(photo) ? "视频" : "照片"}原文件（${result.filename}）。` });
+      report({ kind: "status", message: result.mode === "external"
+        ? `这个${isVideo(photo) ? "视频" : "照片"}较大，已在浏览器中打开下载（${result.filename}），下载完切回本 App 即可。`
+        : `已下载这个${isVideo(photo) ? "视频" : "照片"}原文件（${result.filename}），在分享面板里选存储保存。` });
     } catch (error) {
       report({ kind: "error", message: errorText(error) });
     } finally {
@@ -254,7 +265,7 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
         disabled={downloading}
         onClick={() => void handleDownloadDay()}
       >
-        {downloading ? "准备中…" : "下载当天原文件"}
+        {downloading ? "打包下载中…" : "下载当天原文件"}
       </button>}
       {!readOnly && <button
         className="button button-small button-secondary"

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   archiveFilenameFromDisposition, assignPhotoDate, assignVideoDate, formatDuration, isVideo,
   parseExifDateTime, photoArchivePath, photoCountForDate, photoDownloadFilename,
-  photoDownloadPath, planVideoParts, resizeDimensions, shouldBlobDownload, videoContentType,
+  photoDownloadPath, planVideoParts, resizeDimensions, shouldBlobDownload, archiveDownloadMode, originalDownloadMode, videoContentType,
 } from "./photos";
 
 /** Build a minimal JPEG whose EXIF block carries DateTimeOriginal + offset. */
@@ -190,5 +190,29 @@ describe("videos", () => {
     expect(shouldBlobDownload(200 * 1024 * 1024)).toBe(true);
     expect(shouldBlobDownload(200 * 1024 * 1024 + 1)).toBe(false);
     expect(shouldBlobDownload(3_000_000)).toBe(true);
+  });
+
+  it("never navigates the app page for ZIP archives", () => {
+    const mb = 1024 * 1024;
+    // Small archive (the reported ~1 MB day ZIP): blob + share sheet.
+    expect(archiveDownloadMode(1 * mb, true)).toBe("blob");
+    expect(archiveDownloadMode(200 * mb, true)).toBe("blob");
+    // Large archive on iOS (share sheet exists): refuse with guidance
+    // instead of anchor navigation into the no-back preview page.
+    expect(archiveDownloadMode(201 * mb, true)).toBe("too-large");
+    expect(archiveDownloadMode(2 * 1024 * mb, true)).toBe("too-large");
+    // Large archive on desktop (no share sheet): anchor streams to disk.
+    expect(archiveDownloadMode(201 * mb, false)).toBe("anchor");
+    expect(archiveDownloadMode(1 * mb, false)).toBe("blob");
+    // Unknown size from an older server: blob with a streaming cap.
+    expect(archiveDownloadMode(null, true)).toBe("blob");
+    expect(archiveDownloadMode(null, false)).toBe("blob");
+  });
+
+  it("opens oversized single originals externally, never in-page", () => {
+    const mb = 1024 * 1024;
+    expect(originalDownloadMode(3 * mb)).toBe("blob");
+    expect(originalDownloadMode(200 * mb)).toBe("blob");
+    expect(originalDownloadMode(201 * mb)).toBe("external");
   });
 });

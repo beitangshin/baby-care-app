@@ -189,7 +189,7 @@ function corsHeaders(request) {
     "Access-Control-Allow-Credentials": "true",
     "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Accept, Range, If-Range, X-Baby-Care-Base-Revision",
-    "Access-Control-Expose-Headers": "Content-Disposition, X-Photo-Count, Content-Range, Accept-Ranges, Content-Length, ETag",
+    "Access-Control-Expose-Headers": "Content-Disposition, X-Photo-Count, X-Archive-Total-Bytes, Content-Range, Accept-Ranges, Content-Length, ETag",
     Vary: "Origin",
   };
 }
@@ -408,6 +408,9 @@ const server = createServer(async (request, response) => {
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
           "X-Photo-Count": String(prepared.count),
+          // Streamed ZIP has no Content-Length; the summed originals size
+          // lets the client pick blob-share vs large-file handling upfront.
+          "X-Archive-Total-Bytes": String(prepared.totalBytes),
         };
         if (request.method === "HEAD") {
           response.writeHead(200, headers);

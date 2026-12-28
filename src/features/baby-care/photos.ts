@@ -387,22 +387,68 @@ async function saveFileViaShareOrDownload(blob: Blob, filename: string, type: st
   saveBlob(blob, filename);
 }
 
+/** Above this, a download must not sit whole in page memory as a blob. */
+export const MAX_BLOB_DOWNLOAD_BYTES = 200 * 1024 * 1024;
+
+export function shouldBlobDownload(sizeBytes: number): boolean {
+  return sizeBytes <= MAX_BLOB_DOWNLOAD_BYTES;
+}
+
+/** True when the platform can save a File through the system share sheet. */
+export function canShareFiles(): boolean {
+  const nav = navigator as Navigator & { canShare?: (data: { files: File[] }) => boolean };
+  try {
+    return Boolean(nav.canShare?.({ files: [new File([""], "probe.zip", { type: "application/zip" })] }));
+  } catch {
+    return false;
+  }
+}
+
+export type ArchiveDownloadMode = "blob" | "anchor" | "too-large";
+
+/**
+ * Pick how a ZIP archive is saved without ever navigating the app page:
+ * - up to 200 MB: fetch as blob, save via share sheet (iOS "存储到文件")
+ *   or download attribute; cancelling the share sheet stays in the app.
+ * - over 200 MB where share-sheet saving exists (iOS PWA): a plain anchor
+ *   navigation lands on iOS's file-preview page with no way back, and a
+ *   new-tab navigation would not carry the PWA session cookie, so refuse
+ *   with guidance (smaller scope, or a computer) instead of trapping.
+ * - over 200 MB without share-sheet saving (desktop): anchor download
+ *   streams to disk through the browser download manager, no trap there.
+ * Unknown size (older server without the total-bytes header) streams as
+ * blob with a hard cap enforced while reading.
+ */
+export function archiveDownloadMode(totalBytes: number | null, shareFiles: boolean): ArchiveDownloadMode {
+  if (totalBytes === null || shouldBlobDownload(totalBytes)) return "blob";
+  return shareFiles ? "too-large" : "anchor";
+}
+
+export type OriginalDownloadMode = "blob" | "external";
+
+/**
+ * Single originals: blob + share sheet up to 200 MB; larger files open the
+ * presigned URL in a new tab/context. The signature needs no cookie, so
+ * iOS hands it to Safari's download manager (Files) and the PWA itself is
+ * never navigated or trapped on a preview page.
+ */
+export function originalDownloadMode(sizeBytes: number): OriginalDownloadMode {
+  return shouldBlobDownload(sizeBytes) ? "blob" : "external";
+}
+
 /**
  * Download stored originals as one ZIP. The session cookie is the only
  * credential, so the same account signed in on another phone/browser (or
  * the Capacitor shell) downloads the same photos.
  *
- * Same-origin (web/PWA): after a HEAD check for auth/count, hand the GET to
- * the browser's own download manager, which streams to disk — iOS Safari
- * saves it to Files and a huge archive never sits in page memory.
- * Cross-origin (Capacitor): a plain navigation would not carry the
- * cross-site session cookie, so fetch with credentials, report progress,
- * then offer the file through the share sheet / download attribute.
+ * Never navigates the app page: a same-origin anchor download in the iOS
+ * PWA opens the ZIP preview page with no back control. See
+ * archiveDownloadMode for the size/platform split.
  */
 export async function downloadPhotoArchive(
   request: PhotoArchiveRequest,
   onProgress?: (receivedBytes: number) => void,
-): Promise<{ count: number; filename: string }> {
+): Promise<{ count: number; filename: string; mode: ArchiveDownloadMode }> {
   const path = photoArchivePath(request);
   let head: Response;
   try {
@@ -412,19 +458,32 @@ export async function downloadPhotoArchive(
   }
   if (!head.ok) throw await archiveError(head);
   const count = Number(head.headers.get("X-Photo-Count") ?? 0);
+  const totalHeader = head.headers.get("X-Archive-Total-Bytes");
+  const totalBytes = totalHeader === null ? null : Number(totalHeader);
   const filename = archiveFilenameFromDisposition(
     head.headers.get("Content-Disposition"),
     `baby-photos-${request.scope}.zip`,
   );
 
-  if (!API_BASE) {
+  const mode = archiveDownloadMode(
+    totalBytes !== null && Number.isFinite(totalBytes) ? totalBytes : null,
+    canShareFiles(),
+  );
+  if (mode === "too-large") {
+    const sizeMb = Math.round((totalBytes ?? 0) / 1_048_576);
+    throw new Error(
+      `这个打包文件约 ${sizeMb} MB，超过手机上安全下载的上限（200 MB）。` +
+      "请改按天或按月分段下载，或用电脑登录同一账号下载全部。",
+    );
+  }
+  if (mode === "anchor") {
     const anchor = document.createElement("a");
-    anchor.href = path;
+    anchor.href = `${API_BASE}${path}`;
     anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    return { count, filename };
+    return { count, filename, mode };
   }
 
   let response: Response;
@@ -446,15 +505,23 @@ export async function downloadPhotoArchive(
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        chunks.push(value);
         received += value.length;
+        if (!shouldBlobDownload(received)) {
+          // Declared size was missing or wrong; stop before memory balloons.
+          await reader.cancel().catch(() => undefined);
+          throw new Error(
+            "这个打包文件超过手机上安全下载的上限（200 MB）。" +
+            "请改按天或按月分段下载，或用电脑登录同一账号下载全部。",
+          );
+        }
+        chunks.push(value);
         onProgress?.(received);
       }
     }
   }
   const blob = new Blob(chunks as BlobPart[], { type: "application/zip" });
   await saveFileViaShareOrDownload(blob, filename, "application/zip");
-  return { count, filename };
+  return { count, filename, mode };
 }
 
 export function photoDownloadPath(id: string): string {
@@ -491,38 +558,32 @@ export function fetchOriginalUrl(id: string, download = false): Promise<Original
   return requestJson<OriginalUrl>(`/api/photos/${encodeURIComponent(id)}/original?${query}`);
 }
 
-/** Above this, a download goes straight to disk instead of a page blob. */
-export const MAX_BLOB_DOWNLOAD_BYTES = 200 * 1024 * 1024;
-
-export function shouldBlobDownload(sizeBytes: number): boolean {
-  return sizeBytes <= MAX_BLOB_DOWNLOAD_BYTES;
-}
-
 /**
  * Download one stored original (photo JPG or video file, not a ZIP) via a
  * presigned R2 URL. Up to 200 MB the blob goes through the system share
- * sheet (iOS "Save Image" / "Save Video" into Photos); larger files use an
- * anchor straight to the signed URL, whose response-content-disposition
- * keeps the dated filename and extension while the browser streams it to
- * Files without holding it in page memory.
+ * sheet (iOS "Save Image" / "Save Video" into Photos); larger files open
+ * the signed URL in a new tab/context (see originalDownloadMode) so the
+ * app page itself is never navigated to a preview with no way back.
  */
 export async function downloadPhotoOriginal(
   photo: Pick<PhotoMetadata, "id" | "localDate" | "takenAt" | "mediaType" | "contentType" | "sizeBytes">,
-): Promise<{ filename: string }> {
+): Promise<{ filename: string; mode: OriginalDownloadMode }> {
   const signed = await fetchOriginalUrl(photo.id, true).catch(() => {
     throw new Error("照片/视频下载连接失败，请检查网络后重试");
   });
   const filename = signed.filename || photoDownloadFilename(photo);
   const contentType = signed.contentType ||
     (isVideo(photo) ? photo.contentType ?? "video/mp4" : "image/jpeg");
-  if (!shouldBlobDownload(signed.sizeBytes ?? photo.sizeBytes ?? 0)) {
+  if (originalDownloadMode(signed.sizeBytes ?? photo.sizeBytes ?? 0) === "external") {
     const anchor = document.createElement("a");
     anchor.href = signed.url;
     anchor.download = filename;
+    anchor.target = "_blank";
+    anchor.rel = "noopener";
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    return { filename };
+    return { filename, mode: "external" };
   }
   let response: Response;
   try {
@@ -535,7 +596,7 @@ export async function downloadPhotoOriginal(
   if (!response.ok) throw new Error("照片/视频下载失败，请稍后重试");
   const blob = await response.blob();
   await saveFileViaShareOrDownload(blob, filename, contentType);
-  return { filename };
+  return { filename, mode: "blob" };
 }
 
 export function deletePhoto(id: string): Promise<{ ok: true }> {
