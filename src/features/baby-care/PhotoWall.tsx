@@ -93,13 +93,14 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
   const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number; percent: number | null } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadNote, setDownloadNote] = useState<Feedback | null>(null);
   const [downloadingOriginal, setDownloadingOriginal] = useState(false);
   const [viewer, setViewer] = useState<PhotoMetadata | null>(null);
   const [localFeedback, setLocalFeedback] = useState<Feedback | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const enabled = status?.enabled === true;
 
-  useEffect(() => { setViewer(null); }, [babyId, date]);
+  useEffect(() => { setViewer(null); setDownloadNote(null); }, [babyId, date]);
 
   useEffect(() => {
     if (!enabled) {
@@ -118,7 +119,7 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
     return () => { cancelled = true; };
   }, [babyId, date, enabled]);
 
-  const report = (feedback: Feedback) => { setLocalFeedback(feedback); onFeedback(feedback); };
+  const report = (feedback: Feedback, local = true) => { if (local) setLocalFeedback(feedback); onFeedback(feedback); };
 
   const refresh = async () => {
     try {
@@ -183,20 +184,27 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
   const handleDownloadDay = async () => {
     if (downloading || !photos.length) return;
     setDownloading(true);
+    setDownloadNote({ kind: "status", message: "正在打包下载当天照片/视频…" });
     try {
       let shownMb = -1;
       const result = await downloadPhotoArchive({ babyId, scope: "day", date }, (received) => {
         const mb = Math.floor(received / 1_048_576);
         if (mb !== shownMb) {
           shownMb = mb;
-          report({ kind: "status", message: `正在打包下载当天照片/视频…已接收 ${mb} MB` });
+          const note = { kind: "status" as const, message: `正在打包下载当天照片/视频…已接收 ${mb} MB` };
+          setDownloadNote(note);
+          report(note, false);
         }
       });
-      report({ kind: "status", message: result.mode === "blob"
+      const note = { kind: "status" as const, message: result.mode === "blob"
         ? `已打包当天 ${result.count} 个照片/视频原文件（${result.filename}），在弹出的分享面板里选“存储到文件”保存。`
-        : `已开始下载当天 ${result.count} 个照片/视频原文件（${result.filename}）。` });
+        : `已开始下载当天 ${result.count} 个照片/视频原文件（${result.filename}）。` };
+      setDownloadNote(note);
+      report(note, false);
     } catch (error) {
-      report({ kind: "error", message: errorText(error) });
+      const note = { kind: "error" as const, message: errorText(error) };
+      setDownloadNote(note);
+      report(note, false);
     } finally {
       setDownloading(false);
     }
@@ -259,14 +267,6 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
     <div className="photo-wall-heading">
       <h3>照片和视频{photos.length ? ` · ${photos.length} 个` : ""}</h3>
       <span className="photo-wall-actions">
-      {photos.length > 0 && <button
-        className="button button-small button-secondary"
-        type="button"
-        disabled={downloading}
-        onClick={() => void handleDownloadDay()}
-      >
-        {downloading ? "打包下载中…" : "下载当天原文件"}
-      </button>}
       {!readOnly && <button
         className="button button-small button-secondary"
         type="button"
@@ -316,6 +316,17 @@ export function PhotoWall({ babyId, date, timeZone, status, readOnly = false, on
           </figure>)}
         </div>
       : <p className="empty-state photo-empty">{readOnly ? "这一天还没有照片或视频。" : "这一天还没有照片或视频，点“添加照片/视频”留住宝宝今天的样子。"}</p>}
+    {downloadNote && <p className={`photo-download-note${downloadNote.kind === "error" ? " is-error" : ""}`} role={downloadNote.kind === "error" ? "alert" : "status"}>{downloadNote.message}</p>}
+    {photos.length > 0 && <div className="photo-download-row">
+      <button
+        className="photo-download-link"
+        type="button"
+        disabled={downloading}
+        onClick={() => void handleDownloadDay()}
+      >
+        {downloading ? "打包下载中…" : "下载当天原文件 ZIP"}
+      </button>
+    </div>}
     {viewer && <div className="photo-viewer" role="dialog" aria-modal="true" aria-label={`${viewer.localDate} 的${isVideo(viewer) ? "视频" : "照片大图"}`}>
       <div className="photo-viewer-bar">
         <span>{viewer.localDate}</span>

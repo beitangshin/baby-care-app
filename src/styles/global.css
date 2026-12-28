@@ -2539,7 +2539,12 @@ button.calendar-grid__day {
 .photo-wall-feedback { margin: 0 0 0.75rem; }
 
 .photo-wall-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; justify-content: flex-end; }
-.photo-archive-button { margin: 0 0 0.8rem; }
+.photo-download-row { display: flex; justify-content: flex-end; margin-top: 0.55rem; }
+.photo-download-link { padding: 0.35rem 0.2rem; color: var(--focus-muted); background: none; border: 0; font-size: 0.78rem; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.photo-download-link:disabled { opacity: 0.55; cursor: default; }
+.photo-download-note { margin: 0.6rem 0 0; color: var(--focus-muted); font-size: 0.8rem; line-height: 1.45; }
+.photo-download-note.is-error { color: #ffd3d9; }
+.photo-archive-row { margin: 0.2rem 0 0.6rem; }
 
 /* More view: profile card + grouped entries with subpages. */
 .more-view .action-card { margin-top: 0; }
