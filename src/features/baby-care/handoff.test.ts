@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildHandoff, formatCareDetail, formatElapsed, type HandoffEvent } from "./handoff";
+import { buildHandoff, feedingIntervalForAgeDays, formatCareDetail, formatDurationMinutes, formatElapsed, nextFeedingWindow, parseVisibleHandoffCards, toggleHandoffCard, type HandoffEvent } from "./handoff";
 
 const NOW = Date.UTC(2026, 11, 12, 12, 0, 0);
 const TODAY = "2026-12-12";
@@ -120,5 +120,77 @@ describe("ongoing sleep", () => {
   it("formats long durations in hours", () => {
     expect(formatCareDetail(event({ category: "sleep", durationMinutes: 390 }))).toBe("6 小时 30 分钟");
     expect(formatCareDetail(event({ category: "sleep", startsAt: NOW - 90 * 60_000, endedAt: NOW }))).toBe("1 小时 30 分钟");
+  });
+});
+
+describe("optional handoff cards", () => {
+  it("defaults to none optional (feeding and pumping only) and keeps empty selection", () => {
+    expect(parseVisibleHandoffCards(null)).toEqual([]);
+    expect(parseVisibleHandoffCards("[]")).toEqual([]);
+    expect(parseVisibleHandoffCards("not json")).toEqual([]);
+    expect(parseVisibleHandoffCards('{"sleep":true}')).toEqual([]);
+  });
+
+  it("parses stored selection in option order and drops unknown keys", () => {
+    expect(parseVisibleHandoffCards('["waist","sleep","feeding","bogus"]')).toEqual(["sleep", "waist"]);
+  });
+
+  it("toggles cards on and off, back to empty", () => {
+    expect(toggleHandoffCard([], "sleep")).toEqual(["sleep"]);
+    expect(toggleHandoffCard(["sleep"], "waist")).toEqual(["sleep", "waist"]);
+    expect(toggleHandoffCard(["sleep", "waist"], "sleep")).toEqual(["waist"]);
+    expect(toggleHandoffCard(["waist"], "waist")).toEqual([]);
+  });
+});
+
+describe("next feeding window", () => {
+  it("uses age-band intervals at the boundaries", () => {
+    expect(feedingIntervalForAgeDays(0)).toEqual({ minHours: 2, maxHours: 3 });
+    expect(feedingIntervalForAgeDays(7)).toEqual({ minHours: 2, maxHours: 3 });
+    expect(feedingIntervalForAgeDays(8)).toEqual({ minHours: 2, maxHours: 3.5 });
+    expect(feedingIntervalForAgeDays(28)).toEqual({ minHours: 2, maxHours: 3.5 });
+    expect(feedingIntervalForAgeDays(29)).toEqual({ minHours: 3, maxHours: 4 });
+    expect(feedingIntervalForAgeDays(60)).toEqual({ minHours: 3, maxHours: 4 });
+    expect(feedingIntervalForAgeDays(61)).toEqual({ minHours: 3, maxHours: 4.5 });
+    expect(feedingIntervalForAgeDays(121)).toEqual({ minHours: 3, maxHours: 4.5 });
+    expect(feedingIntervalForAgeDays(122)).toEqual({ minHours: 3.5, maxHours: 5 });
+    expect(feedingIntervalForAgeDays(182)).toEqual({ minHours: 3.5, maxHours: 5 });
+    expect(feedingIntervalForAgeDays(183)).toEqual({ minHours: 4, maxHours: 5 });
+    expect(feedingIntervalForAgeDays(364)).toEqual({ minHours: 4, maxHours: 5 });
+    expect(feedingIntervalForAgeDays(365)).toBeNull();
+  });
+
+  it("computes window from last feeding start and reports status", () => {
+    const last = Date.UTC(2026, 11, 29, 21, 42);
+    const before = nextFeedingWindow(last, 15, last + 60 * 60_000)!;
+    expect(before.startsAt).toBe(last + 2 * 3_600_000);
+    expect(before.endsAt).toBe(last + 3.5 * 3_600_000);
+    expect(before.status).toBe("before");
+    expect(before.deltaMinutes).toBe(60);
+
+    expect(nextFeedingWindow(last, 15, last + 2.5 * 3_600_000)?.status).toBe("in");
+    expect(nextFeedingWindow(last, 15, last + 3.5 * 3_600_000)?.status).toBe("in");
+
+    const after = nextFeedingWindow(last, 15, last + 4 * 3_600_000)!;
+    expect(after.status).toBe("after");
+    expect(after.deltaMinutes).toBe(30);
+  });
+
+  it("crosses midnight with correct epochs", () => {
+    const last = Date.UTC(2026, 11, 29, 22, 30);
+    const window_ = nextFeedingWindow(last, 15, last)!;
+    expect(new Date(window_.startsAt).toISOString()).toBe("2026-12-30T00:30:00.000Z");
+    expect(new Date(window_.endsAt).toISOString()).toBe("2026-12-30T02:00:00.000Z");
+  });
+
+  it("returns null from 12 months on", () => {
+    expect(nextFeedingWindow(NOW, 400, NOW)).toBeNull();
+  });
+
+  it("formats status durations", () => {
+    expect(formatDurationMinutes(1)).toBe("1 分钟");
+    expect(formatDurationMinutes(45)).toBe("45 分钟");
+    expect(formatDurationMinutes(60)).toBe("1 小时");
+    expect(formatDurationMinutes(80)).toBe("1 小时 20 分钟");
   });
 });

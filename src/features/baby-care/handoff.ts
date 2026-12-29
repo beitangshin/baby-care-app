@@ -130,3 +130,82 @@ export function formatCareDetail(event: HandoffEvent): string {
   }
   return parts.join(" · ");
 }
+
+/** Handoff cards the user may show/hide; feeding and pumping always show. */
+export type OptionalHandoffKey = "sleep" | "diaper" | "medicine" | "bloodPressure" | "waist";
+
+export const OPTIONAL_HANDOFF_OPTIONS: Array<{ key: OptionalHandoffKey; label: string }> = [
+  { key: "sleep", label: "睡眠" },
+  { key: "diaper", label: "换尿布" },
+  { key: "medicine", label: "用药" },
+  { key: "bloodPressure", label: "血压" },
+  { key: "waist", label: "腰围" },
+];
+
+/** Only feeding and pumping cards show until the user turns others on. */
+export const DEFAULT_VISIBLE_HANDOFF_CARDS: OptionalHandoffKey[] = [];
+
+export const HANDOFF_CARDS_STORAGE_KEY = "baby-care-visible-handoff-cards";
+
+/** Parse a stored selection; anything unusable falls back to the defaults.
+ * An empty array is a valid stored choice (only feeding/pumping show). */
+export function parseVisibleHandoffCards(raw: string | null): OptionalHandoffKey[] {
+  if (raw == null) return [...DEFAULT_VISIBLE_HANDOFF_CARDS];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_VISIBLE_HANDOFF_CARDS];
+    return OPTIONAL_HANDOFF_OPTIONS.map((option) => option.key).filter((key) => parsed.includes(key));
+  } catch {
+    return [...DEFAULT_VISIBLE_HANDOFF_CARDS];
+  }
+}
+
+export function toggleHandoffCard(visible: readonly OptionalHandoffKey[], key: OptionalHandoffKey): OptionalHandoffKey[] {
+  const next = new Set(visible);
+  if (next.has(key)) next.delete(key); else next.add(key);
+  return OPTIONAL_HANDOFF_OPTIONS.map((option) => option.key).filter((item) => next.has(item));
+}
+
+export interface FeedingInterval { minHours: number; maxHours: number }
+
+/**
+ * Typical bottle/formula feeding interval by age (AAP/KidsHealth/CDC
+ * ranges), measured from the start of the previous feed. Reference only:
+ * feed on hunger cues, not by the clock. Null from 12 months on.
+ */
+export function feedingIntervalForAgeDays(ageDays: number): FeedingInterval | null {
+  if (ageDays < 0) return null;
+  if (ageDays <= 7) return { minHours: 2, maxHours: 3 };
+  if (ageDays <= 28) return { minHours: 2, maxHours: 3.5 };
+  if (ageDays < 61) return { minHours: 3, maxHours: 4 };
+  if (ageDays < 122) return { minHours: 3, maxHours: 4.5 };
+  if (ageDays < 183) return { minHours: 3.5, maxHours: 5 };
+  if (ageDays < 365) return { minHours: 4, maxHours: 5 };
+  return null;
+}
+
+export interface NextFeedingWindow {
+  startsAt: number;
+  endsAt: number;
+  status: "before" | "in" | "after";
+  /** Minutes until the window opens (before) or since it closed (after). */
+  deltaMinutes: number;
+}
+
+export function nextFeedingWindow(lastFeedingStartsAt: number, ageDays: number, now: number): NextFeedingWindow | null {
+  const interval = feedingIntervalForAgeDays(ageDays);
+  if (!interval) return null;
+  const startsAt = lastFeedingStartsAt + interval.minHours * 3_600_000;
+  const endsAt = lastFeedingStartsAt + interval.maxHours * 3_600_000;
+  if (now < startsAt) return { startsAt, endsAt, status: "before", deltaMinutes: Math.ceil((startsAt - now) / 60_000) };
+  if (now <= endsAt) return { startsAt, endsAt, status: "in", deltaMinutes: 0 };
+  return { startsAt, endsAt, status: "after", deltaMinutes: Math.floor((now - endsAt) / 60_000) };
+}
+
+/** "45 分钟" / "1 小时 20 分钟" / "2 小时" for window status copy. */
+export function formatDurationMinutes(minutes: number): string {
+  if (minutes < 60) return `${Math.max(1, minutes)} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+}
