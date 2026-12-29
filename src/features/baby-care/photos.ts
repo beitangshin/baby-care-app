@@ -303,6 +303,18 @@ export function fetchPhotoStatus(): Promise<PhotoStatus> {
   return requestJson<PhotoStatus>("/api/photos/status");
 }
 
+/** Minimal baby profile a viewer may read: identity only, no care records. */
+export interface ViewerBaby {
+  id: string;
+  displayName: string;
+  birthDate: string;
+}
+
+export async function fetchViewerBabies(): Promise<ViewerBaby[]> {
+  const result = await requestJson<{ babies: ViewerBaby[] }>("/api/photos/babies");
+  return result.babies ?? [];
+}
+
 export async function fetchPhotoCounts(babyId: string, from: string, to: string): Promise<PhotoCounts> {
   const query = new URLSearchParams({ babyId, from, to });
   const result = await requestJson<{ counts: PhotoCounts }>(`/api/photos/counts?${query}`);

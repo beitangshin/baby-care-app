@@ -378,6 +378,15 @@ const server = createServer(async (request, response) => {
       if (pathname === "/api/photos/status" && request.method === "GET") {
         return sendJson(response, 200, photoStatus);
       }
+      if (pathname === "/api/photos/babies" && request.method === "GET") {
+        // Minimal baby profile for photo browsing/switching. This is the
+        // only snapshot-derived data a viewer may read: id, name and birth
+        // date, never care records, notes or reminders.
+        const babies = (account.snapshot?.babies ?? [])
+          .filter((baby) => baby.archivedAt === null)
+          .map((baby) => ({ id: baby.id, displayName: baby.displayName, birthDate: baby.birthDate }));
+        return sendJson(response, 200, { babies });
+      }
       if (!photoService) {
         return sendJson(response, 503, { error: photoStatus.reason ?? "照片功能尚未开启", ...photoStatus });
       }
@@ -597,12 +606,15 @@ const server = createServer(async (request, response) => {
         const db = await loadDb();
         const session = findSession(db, token);
         if (!session) return sendJson(response, 401, { error: "未登录" });
+        if (session.role === "viewer") {
+          return sendJson(response, 403, { error: "观看模式只能查看宝宝资料和照片/视频，不能查看护理记录" });
+        }
         return sendJson(response, 200, session.account.snapshot);
       }
       {
         const session = findSession(await loadDb(), token);
         if (!session) return sendJson(response, 401, { error: "未登录" });
-        if (session.role === "viewer") return sendJson(response, 403, { error: "观看模式只能查看，不能修改记录" });
+        if (session.role === "viewer") return sendJson(response, 403, { error: "观看模式只能查看宝宝资料和照片/视频，不能查看或修改护理记录" });
       }
       const body = request.method === "PUT" || pathname === "/api/admin/import-local"
         ? await readJson(request, maxPayloadBytes)
@@ -616,7 +628,7 @@ const server = createServer(async (request, response) => {
         const session = findSession(db, token);
         if (!session) throw Object.assign(new Error("未登录"), { status: 401, publicMessage: "未登录" });
         if (session.role === "viewer") {
-          throw Object.assign(new Error("观看模式只能查看，不能修改记录"), { status: 403, publicMessage: "观看模式只能查看，不能修改记录" });
+          throw Object.assign(new Error("观看模式只能查看宝宝资料和照片/视频，不能查看或修改护理记录"), { status: 403, publicMessage: "观看模式只能查看宝宝资料和照片/视频，不能查看或修改护理记录" });
         }
         const account = session.account;
         if (importing && account.snapshot !== null) {

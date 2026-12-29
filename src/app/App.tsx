@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { BabyCareScreen } from "../features/baby-care/BabyCareScreen";
+import { ViewerPhotosScreen } from "../features/baby-care/ViewerPhotosScreen";
 import { BabyCareService } from "../domain/baby-care/service";
 import { IndexedDbBabyCareRepository, MemoryBabyCareRepository } from "../domain/baby-care/storage";
 import { RemoteBabyCareRepository } from "../domain/baby-care/remoteStorage";
@@ -109,7 +110,9 @@ export function App() {
           setUsername(status.username);
           setRole(status.role ?? "owner");
           setHasViewerPassword(status.hasViewerPassword);
-          await startService();
+          // Viewers only get baby profile + photos; the record service
+          // (and its /api/baby-care load) is owner-only.
+          if (status.role !== "viewer") await startService();
         }
       } catch (reason) {
         if (!active) return;
@@ -130,6 +133,7 @@ export function App() {
     setRole(result.role);
     setHasViewerPassword(result.hasViewerPassword);
     setError(null);
+    if (result.role === "viewer") return;
     try {
       await startService();
     } catch (reason) {
@@ -202,6 +206,9 @@ export function App() {
   if (error) return <main className="app-shell"><section className="surface-card"><h1>宝宝护理日历</h1><p role="alert">{error}</p><button type="button" onClick={() => window.location.reload()}>重试</button></section></main>;
   if (!service && authStatus && !authStatus.authenticated && !username) {
     return <LoginScreen status={authStatus} onAuthenticated={(result) => void handleAuthenticated(result)} />;
+  }
+  if (role === "viewer" && username) {
+    return <ViewerPhotosScreen username={username} onLogout={() => void handleLogout()} />;
   }
   if (!service) return <main className="app-shell"><section className="surface-card"><p>正在加载护理日历…</p></section></main>;
   return <>

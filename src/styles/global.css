@@ -2449,6 +2449,8 @@ button.calendar-grid__day {
 .bottom-nav { position: fixed; z-index: 5; bottom: max(0.75rem, env(safe-area-inset-bottom)); left: 50%; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.3rem; width: min(calc(100% - 2rem), 700px); padding: 0.35rem; transform: translateX(-50%); background: #101a31f2; border: 1px solid #3a4b75; border-radius: 18px; box-shadow: 0 14px 34px rgb(0 0 0 / 42%); backdrop-filter: blur(18px); }
 .bottom-nav button { min-height: 2.7rem; color: var(--focus-muted); background: transparent; border: 0; border-radius: 13px; font-weight: 750; }
 .bottom-nav button.active { color: #11162a; background: var(--focus-accent-strong); }
+.bottom-nav.is-viewer { grid-template-columns: repeat(2, 1fr); }
+.focused-view + .focused-view { margin-top: 0.85rem; }
 .sheet-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; align-items: end; padding: 1rem; overflow: hidden; overscroll-behavior: none; touch-action: none; background: rgb(2 5 14 / 72%); }
 .sheet { width: min(100%, 620px); max-height: min(calc(100dvh - 2rem), 720px); margin: 0 auto; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 0 1.15rem 1.15rem; color: var(--focus-text); background: #121b32; border: 1px solid #4b5d8b; border-radius: 22px 22px 14px 14px; box-shadow: 0 24px 80px rgb(0 0 0 / 55%); }
 .sheet-header { position: sticky; z-index: 1; top: 0; margin: 0 -1.15rem 1rem; padding: 1.15rem 1.15rem 0.75rem; background: #121b32; }

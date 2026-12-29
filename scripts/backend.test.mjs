@@ -182,7 +182,7 @@ describe("viewer (read-only) password", () => {
 });
 
 describe("viewer mode over HTTP", () => {
-  it("viewer can read and download but every write is 403", async () => {
+  it("viewer sees only baby profile and photos; records and every write are 403", async () => {
     const { spawn } = await import("node:child_process");
     const { mkdtemp, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
@@ -227,8 +227,23 @@ describe("viewer mode over HTTP", () => {
       const status = await call("/api/auth/status", { cookie: viewer });
       expect(status.json).toMatchObject({ authenticated: true, role: "viewer", hasViewerPassword: false });
 
-      expect((await call("/api/baby-care", { cookie: viewer })).status).toBe(200);
+      // Owner stores a baby plus a care record first.
+      const ownerSnapshot = { ...snapshot, babies: [{ id: "b1", displayName: "逍遥", birthDate: "2026-12-14", birthTime: null, timeZone: "UTC", archivedAt: null, createdAt: 1, updatedAt: 1 }], events: [{ id: "e0", babyId: "b1", category: "feeding", startsAt: 1, localDate: "2026-12-27", localTime: "08:00", timeZone: "UTC", durationMinutes: null, endedAt: null, feedingMethod: "bottle", side: null, amountMl: 60, diaperKind: null, waistCm: null, systolic: null, diastolic: null, pulse: null, note: null, completed: true, recurrence: null, occurrenceId: null, createdAt: 1, updatedAt: 1, deletedAt: null }] };
+      expect((await call("/api/baby-care", { method: "PUT", cookie: owner, body: ownerSnapshot })).status).toBe(200);
+      expect((await call("/api/baby-care", { cookie: owner })).status).toBe(200);
+
+      // Records are owner-only now, even for reading.
+      expect((await call("/api/baby-care", { cookie: viewer })).status).toBe(403);
+      // Minimal baby profile stays available for photo browsing/switching,
+      // with no record data attached.
+      const viewerBabies = await call("/api/photos/babies", { cookie: viewer });
+      expect(viewerBabies.status).toBe(200);
+      expect(viewerBabies.json).toEqual({ babies: [{ id: "b1", displayName: "逍遥", birthDate: "2026-12-14" }] });
       expect((await call("/api/photos/status", { cookie: viewer })).status).toBe(200);
+      // Photo list/counts stay available (503 only because photo storage
+      // is unconfigured in this test, never 403).
+      expect((await call("/api/photos?babyId=b1&date=2026-12-27", { cookie: viewer })).status).not.toBe(403);
+      expect((await call("/api/photos/counts?babyId=b1&from=2026-12-01&to=2026-12-31", { cookie: viewer })).status).not.toBe(403);
       // Photo downloads stay available to viewers (503 here only because
       // photo storage is unconfigured in this test, never 403).
       expect((await call("/api/photos/archive?babyId=x&scope=all", { cookie: viewer })).status).not.toBe(403);
