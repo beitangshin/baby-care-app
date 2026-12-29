@@ -2579,8 +2579,6 @@ button.calendar-grid__day {
 .handoff-card-picker button { padding: 0.22rem 0.55rem; color: var(--focus-muted); background: #101a31; border: 1px solid #3a4b75; border-radius: 999px; font-size: 0.75rem; font-weight: 700; }
 .handoff-card-picker button.active { color: #11162a; background: var(--focus-accent-strong); border-color: var(--focus-accent-strong); }
 .handoff-card .next-feeding { margin-top: 0.35rem; color: var(--focus-accent-strong); font-size: 0.85rem; font-weight: 750; }
-.handoff-card .next-feeding-status { color: var(--focus-text); font-size: 0.8rem; }
-.handoff-card .next-feeding-note { color: var(--focus-muted); font-size: 0.7rem; }
 
 /* 每日菜单 tab（主人侧） */
 .bottom-nav.is-owner { grid-template-columns: repeat(6, 1fr); }
