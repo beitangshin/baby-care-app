@@ -2581,3 +2581,23 @@ button.calendar-grid__day {
 .handoff-card .next-feeding { margin-top: 0.35rem; color: var(--focus-accent-strong); font-size: 0.85rem; font-weight: 750; }
 .handoff-card .next-feeding-status { color: var(--focus-text); font-size: 0.8rem; }
 .handoff-card .next-feeding-note { color: var(--focus-muted); font-size: 0.7rem; }
+
+/* 每日菜单 tab（主人侧） */
+.bottom-nav.is-owner { grid-template-columns: repeat(6, 1fr); }
+.meal-plan-subtitle { margin: -0.4rem 0 0.8rem; font-size: 0.85rem; }
+.meal-plan-picker { display: flex; gap: 0.35rem; overflow-x: auto; padding-bottom: 0.35rem; margin-bottom: 0.7rem; scrollbar-width: none; }
+.meal-plan-picker::-webkit-scrollbar { display: none; }
+.meal-plan-picker button { position: relative; flex: 0 0 auto; min-width: 2.4rem; min-height: 2.4rem; padding: 0.3rem 0.5rem; color: var(--focus-muted); background: #101a31; border: 1px solid #3a4b75; border-radius: 12px; font-size: 0.95rem; font-weight: 750; }
+.meal-plan-picker button.active { color: #11162a; background: var(--focus-accent-strong); border-color: var(--focus-accent-strong); }
+.meal-plan-today-dot { position: absolute; left: 50%; bottom: 0.28rem; width: 0.35rem; height: 0.35rem; border-radius: 50%; background: #61e1a1; transform: translateX(-50%); }
+.meal-plan-picker button.active .meal-plan-today-dot { background: #16563e; }
+.meal-plan-meals { display: grid; gap: 0.55rem; margin: 0; padding: 0; list-style: none; }
+.meal-plan-meal { display: grid; grid-template-columns: 4.6rem 1fr; gap: 0.6rem; padding: 0.7rem 0.8rem; background: #192440; border: 1px solid #2d3c60; border-radius: 14px; }
+.meal-plan-meal-label { color: var(--focus-accent-strong); font-size: 0.95rem; }
+.meal-plan-meal-parts { display: grid; gap: 0.25rem; color: var(--focus-text); font-size: 1rem; line-height: 1.55; }
+.meal-plan-part-label { color: var(--focus-muted); font-size: 0.85rem; }
+.meal-plan-recipes { display: grid; gap: 0.45rem; }
+.meal-plan-recipe { background: #141f3a; border: 1px solid #2d3c60; border-radius: 12px; }
+.meal-plan-recipe summary { padding: 0.65rem 0.8rem; color: var(--focus-text); font-size: 1rem; font-weight: 700; cursor: pointer; }
+.meal-plan-recipe p { margin: 0; padding: 0 0.8rem 0.8rem; color: var(--focus-muted); font-size: 0.95rem; line-height: 1.7; }
+.meal-plan-note { margin-top: 0.9rem; font-size: 0.85rem; }
