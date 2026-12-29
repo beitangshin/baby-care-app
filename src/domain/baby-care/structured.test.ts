@@ -192,3 +192,26 @@ describe("mother waist and blood pressure records", () => {
     expect(migrated?.events[0]).toMatchObject({ id: created.id, waistCm: null, systolic: null, diastolic: null, pulse: null });
   });
 });
+
+describe("vitamin D and probiotic records", () => {
+  it("stores plain one-tap supplement events and rejects structured fields on them", async () => {
+    const { service, baby } = await makeService();
+    const vitaminD = await service.addEvent({ babyId: baby.id, category: "vitaminD", localDate: "2026-01-02", localTime: "08:00", completed: true });
+    const probiotic = await service.addEvent({ babyId: baby.id, category: "probiotic", localDate: "2026-01-02", localTime: "08:05", note: "5 滴", completed: true });
+    expect(vitaminD).toMatchObject({ category: "vitaminD", waistCm: null, amountMl: null, note: null });
+    expect(probiotic).toMatchObject({ category: "probiotic", note: "5 滴" });
+    await expect(service.addEvent({ babyId: baby.id, category: "vitaminD", localDate: "2026-01-02", localTime: "09:00", waistCm: 80 })).rejects.toThrow("腰围只能用于测腰围记录");
+    await expect(service.addEvent({ babyId: baby.id, category: "probiotic", localDate: "2026-01-02", localTime: "09:00", amountMl: 5 })).rejects.toThrow("奶量只能用于喂养或吸奶记录");
+  });
+
+  it("keeps supplement categories through snapshot migration and report totals", async () => {
+    const { service, baby } = await makeService();
+    await service.addEvent({ babyId: baby.id, category: "vitaminD", localDate: "2026-01-02", localTime: "08:00" });
+    await service.addEvent({ babyId: baby.id, category: "probiotic", localDate: "2026-01-02", localTime: "08:05" });
+    const migrated = migrateBabyCareSnapshot(structuredClone(service.getSnapshot()));
+    expect(migrated?.events.map((event) => event.category)).toEqual(["vitaminD", "probiotic"]);
+    const report = service.report(baby.id, 0, Date.UTC(2027, 0, 1));
+    expect(report.totals.vitaminD).toBe(1);
+    expect(report.totals.probiotic).toBe(1);
+  });
+});

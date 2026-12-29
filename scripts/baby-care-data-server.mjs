@@ -24,7 +24,7 @@ const host = process.env.HOST ?? (process.env.NODE_ENV === "production" ? "0.0.0
 let writeQueue = Promise.resolve();
 
 // Keep the wire format aligned with migrateBabyCareSnapshot in src/domain/baby-care/storage.ts.
-const categories = new Set(["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"]);
+const categories = new Set(["feeding", "pumping", "sleep", "diaper", "medicine", "vitaminD", "probiotic", "waist", "bloodPressure", "note"]);
 const optionalRange = (value, min, max, integer = false) => value === undefined || value === null ||
   (Number.isFinite(value) && value >= min && value <= max && (!integer || Number.isInteger(value)));
 const feedingMethods = new Set(["breast", "bottle", "solid"]);

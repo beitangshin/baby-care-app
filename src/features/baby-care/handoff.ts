@@ -31,7 +31,7 @@ export interface BabyCareHandoff<T extends HandoffEvent> {
   ongoingSleep: T | null;
 }
 
-const CATEGORIES: CareEventCategory[] = ["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"];
+const CATEGORIES: CareEventCategory[] = ["feeding", "pumping", "sleep", "diaper", "medicine", "vitaminD", "probiotic", "waist", "bloodPressure", "note"];
 
 /**
  * Summarize what a caregiver taking over needs first: the most recent entry
@@ -132,12 +132,14 @@ export function formatCareDetail(event: HandoffEvent): string {
 }
 
 /** Handoff cards the user may show/hide; feeding and pumping always show. */
-export type OptionalHandoffKey = "sleep" | "diaper" | "medicine" | "bloodPressure" | "waist";
+export type OptionalHandoffKey = "sleep" | "diaper" | "medicine" | "vitaminD" | "probiotic" | "bloodPressure" | "waist";
 
 export const OPTIONAL_HANDOFF_OPTIONS: Array<{ key: OptionalHandoffKey; label: string }> = [
   { key: "sleep", label: "睡眠" },
   { key: "diaper", label: "换尿布" },
   { key: "medicine", label: "用药" },
+  { key: "vitaminD", label: "维生素D" },
+  { key: "probiotic", label: "益生菌" },
   { key: "bloodPressure", label: "血压" },
   { key: "waist", label: "腰围" },
 ];
@@ -208,4 +210,23 @@ export function formatDurationMinutes(minutes: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+}
+
+export interface FormulaReference { perFeedMl: [number, number]; perDayMl: [number, number] }
+
+/**
+ * Typical formula amounts by age, mainly Semper BabySemp's portion table
+ * (the brand this family uses) with AAP ranges as a cross-check. Reference
+ * only, never a cap or alarm: feed on hunger cues. Null from 12 months on.
+ */
+export function formulaReferenceForAgeDays(ageDays: number): FormulaReference | null {
+  if (ageDays < 0) return null;
+  if (ageDays < 7) return { perFeedMl: [30, 60], perDayMl: [200, 450] };
+  if (ageDays < 14) return { perFeedMl: [65, 100], perDayMl: [400, 650] };
+  if (ageDays < 28) return { perFeedMl: [80, 150], perDayMl: [450, 750] };
+  if (ageDays < 61) return { perFeedMl: [100, 160], perDayMl: [600, 800] };
+  if (ageDays < 122) return { perFeedMl: [140, 200], perDayMl: [700, 1000] };
+  if (ageDays < 183) return { perFeedMl: [140, 250], perDayMl: [700, 1000] };
+  if (ageDays < 365) return { perFeedMl: [180, 235], perDayMl: [500, 800] };
+  return null;
 }

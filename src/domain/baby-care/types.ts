@@ -1,6 +1,6 @@
 export const BABY_CARE_SCHEMA_VERSION = 1 as const;
 
-export const CARE_EVENT_CATEGORIES = ["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"] as const;
+export const CARE_EVENT_CATEGORIES = ["feeding", "pumping", "sleep", "diaper", "medicine", "vitaminD", "probiotic", "waist", "bloodPressure", "note"] as const;
 export type CareEventCategory = (typeof CARE_EVENT_CATEGORIES)[number];
 
 export const FEEDING_METHODS = ["breast", "bottle", "solid"] as const;

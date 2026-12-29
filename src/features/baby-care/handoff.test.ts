@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildHandoff, feedingIntervalForAgeDays, formatCareDetail, formatDurationMinutes, formatElapsed, nextFeedingWindow, parseVisibleHandoffCards, toggleHandoffCard, type HandoffEvent } from "./handoff";
+import { buildHandoff, feedingIntervalForAgeDays, formatCareDetail, formatDurationMinutes, formatElapsed, formulaReferenceForAgeDays, nextFeedingWindow, parseVisibleHandoffCards, toggleHandoffCard, type HandoffEvent } from "./handoff";
 
 const NOW = Date.UTC(2026, 11, 12, 12, 0, 0);
 const TODAY = "2026-12-12";
@@ -192,5 +192,52 @@ describe("next feeding window", () => {
     expect(formatDurationMinutes(45)).toBe("45 分钟");
     expect(formatDurationMinutes(60)).toBe("1 小时");
     expect(formatDurationMinutes(80)).toBe("1 小时 20 分钟");
+  });
+});
+
+describe("vitamin D and probiotic handoff cards", () => {
+  it("tracks the latest supplement entry per category", () => {
+    const handoff = buildHandoff(
+      [
+        event({ category: "vitaminD", startsAt: NOW - 26 * 3_600_000, localDate: "2026-12-11", localTime: "10:00" }),
+        event({ category: "vitaminD", startsAt: NOW - 2 * 3_600_000, localTime: "10:00" }),
+        event({ category: "probiotic", startsAt: NOW - 30 * 60_000, localTime: "11:30" }),
+      ],
+      NOW,
+      TODAY,
+    );
+    expect(handoff.latest.vitaminD?.startsAt).toBe(NOW - 2 * 3_600_000);
+    expect(handoff.latest.probiotic?.localTime).toBe("11:30");
+  });
+
+  it("hides supplement cards by default and keeps old stored selections valid", () => {
+    expect(parseVisibleHandoffCards(null)).toEqual([]);
+    expect(parseVisibleHandoffCards('["sleep","waist"]')).toEqual(["sleep", "waist"]);
+    expect(parseVisibleHandoffCards('["probiotic","vitaminD"]')).toEqual(["vitaminD", "probiotic"]);
+    expect(toggleHandoffCard([], "vitaminD")).toEqual(["vitaminD"]);
+    expect(toggleHandoffCard(["vitaminD"], "probiotic")).toEqual(["vitaminD", "probiotic"]);
+    expect(toggleHandoffCard(["vitaminD", "probiotic"], "vitaminD")).toEqual(["probiotic"]);
+  });
+});
+
+describe("formulaReferenceForAgeDays", () => {
+  it("returns Semper/AAP reference amounts per age band", () => {
+    expect(formulaReferenceForAgeDays(0)).toEqual({ perFeedMl: [30, 60], perDayMl: [200, 450] });
+    expect(formulaReferenceForAgeDays(6)).toEqual({ perFeedMl: [30, 60], perDayMl: [200, 450] });
+    expect(formulaReferenceForAgeDays(7)).toEqual({ perFeedMl: [65, 100], perDayMl: [400, 650] });
+    expect(formulaReferenceForAgeDays(13)).toEqual({ perFeedMl: [65, 100], perDayMl: [400, 650] });
+    expect(formulaReferenceForAgeDays(14)).toEqual({ perFeedMl: [80, 150], perDayMl: [450, 750] });
+    expect(formulaReferenceForAgeDays(15)).toEqual({ perFeedMl: [80, 150], perDayMl: [450, 750] });
+    expect(formulaReferenceForAgeDays(27)).toEqual({ perFeedMl: [80, 150], perDayMl: [450, 750] });
+    expect(formulaReferenceForAgeDays(28)).toEqual({ perFeedMl: [100, 160], perDayMl: [600, 800] });
+    expect(formulaReferenceForAgeDays(60)).toEqual({ perFeedMl: [100, 160], perDayMl: [600, 800] });
+    expect(formulaReferenceForAgeDays(61)).toEqual({ perFeedMl: [140, 200], perDayMl: [700, 1000] });
+    expect(formulaReferenceForAgeDays(121)).toEqual({ perFeedMl: [140, 200], perDayMl: [700, 1000] });
+    expect(formulaReferenceForAgeDays(122)).toEqual({ perFeedMl: [140, 250], perDayMl: [700, 1000] });
+    expect(formulaReferenceForAgeDays(182)).toEqual({ perFeedMl: [140, 250], perDayMl: [700, 1000] });
+    expect(formulaReferenceForAgeDays(183)).toEqual({ perFeedMl: [180, 235], perDayMl: [500, 800] });
+    expect(formulaReferenceForAgeDays(364)).toEqual({ perFeedMl: [180, 235], perDayMl: [500, 800] });
+    expect(formulaReferenceForAgeDays(365)).toBeNull();
+    expect(formulaReferenceForAgeDays(-1)).toBeNull();
   });
 });

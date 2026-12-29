@@ -193,7 +193,7 @@ function isValidEvent(value: unknown): boolean {
     // Events from a newer client with an unknown category are kept as-is so
     // syncing from this client cannot delete them; the UI ignores them.
     if (typeof value.category === "string" && value.category &&
-        !["feeding", "pumping", "sleep", "diaper", "medicine", "waist", "bloodPressure", "note"].includes(value.category)) {
+        !["feeding", "pumping", "sleep", "diaper", "medicine", "vitaminD", "probiotic", "waist", "bloodPressure", "note"].includes(value.category)) {
       const endedAt = value.endedAt ?? null;
       return endedAt === null || (Number.isFinite(endedAt) &&
         (endedAt as number) > (value.startsAt as number) &&
